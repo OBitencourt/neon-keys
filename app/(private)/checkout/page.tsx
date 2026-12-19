@@ -1,94 +1,27 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useContext, useEffect, useState } from "react";
+import { CheckoutAccount } from "@/src/components/checkout/account";
+import { PaymentForm } from "@/src/components/checkout/paymentForm";
+import type { CartItem } from "@/src/types/cart";
 import Link from "next/link";
 
 import { useCart } from "@/src/context/cartContext";
 import { formatPrice } from "@/src/utils/priceFunctions";
 
-type PaymentMethod = "card" | "paypal" | "pix";
-
-type BillingInformation = {
-  country: string;
-  fullName: string;
-  postalCode: string;
-  address: string;
-  city: string;
-};
-
-const paymentMethods = [
-  {
-    id: "card" as const,
-    name: "Credit / Debit Card",
-    description: "Visa, Mastercard, American Express",
-    icon: "/payment-card-placeholder.svg",
-  },
-  {
-    id: "paypal" as const,
-    name: "Paypal",
-    description: "Pay quickly and securely with Paypal",
-    icon: "/paypal-placeholder.svg",
-  },
-  {
-    id: "pix" as const,
-    name: "PIX",
-    description: "Pay with PIX",
-    icon: "/pix-placeholder.svg",
-  },
-];
-
 export default function CheckoutPage() {
   const { items, hydrated } = useCart();
 
-  const [email, setEmail] = useState("");
+  // O regresso da autenticação adicional nunca confirma o pagamento.
+  useEffect(() => {
+    if (new URLSearchParams(location.search).has("payment_intent_client_secret")) {
+      history.replaceState(history.state, "", location.pathname);
+    }
+  }, []);
 
-  const [billing, setBilling] = useState<BillingInformation>({
-    country: "Portugal",
-    fullName: "",
-    postalCode: "",
-    address: "",
-    city: "",
-  });
+  if (!hydrated) return <main className="min-h-screen bg-black p-8 text-neon-white">Loading cart…</main>;
 
-  const [paymentMethod, setPaymentMethod] =
-    useState<PaymentMethod>("card");
-
-  /*
-   * Esses valores são utilizados apenas para exibição.
-   *
-   * No futuro, o backend deverá recalcular tudo a partir
-   * dos product IDs enviados pelo frontend.
-   */
-
-  const subtotal = useMemo(() => {
-    return items.reduce(
-      (sum, { product, quantity }) =>
-        sum + (product.originalPrice ?? product.price) * quantity,
-      0
-    );
-  }, [items]);
-
-  const total = useMemo(() => {
-    return items.reduce(
-      (sum, { product, quantity }) =>
-        sum + product.price * quantity,
-      0
-    );
-  }, [items]);
-
-  const discount = subtotal - total;
-
-  function updateBilling(
-    field: keyof BillingInformation,
-    value: string
-  ) {
-    setBilling((prev) => ({
-      ...prev,
-      [field]: value,
-    }));
-  }
-
-  if (hydrated && items.length === 0) {
+  if (items.length === 0) {
     return (
       <main className="flex min-h-screen flex-col items-center justify-center gap-4 bg-black px-6 text-center">
         <h1 className="text-3xl font-bold text-neon-white">Your cart is empty</h1>
@@ -103,6 +36,32 @@ export default function CheckoutPage() {
         </Link>
       </main>
     );
+  }
+
+  const cartKey = items.map(({ product, quantity }) => `${product.id}:${quantity}`).sort().join(",");
+  return <CheckoutCart key={cartKey} items={items} cartKey={cartKey} />;
+}
+
+function CheckoutCart({ items, cartKey }: { items: CartItem[]; cartKey: string }) {
+  const account = useContext(CheckoutAccount);
+  const [email, setEmail] = useState(account.email);
+  const [billing, setBilling] = useState({
+    country: "PT", fullName: "", postalCode: "", address: "", city: "",
+  });
+  const [prices, setPrices] = useState<Record<string, number>>({});
+  const lines = items.map(({ product, quantity }) => ({
+    productId: product.id,
+    quantity,
+    unitSalePrice: prices[product.id] ?? Math.round(product.price * 100),
+  }));
+  const total = lines.reduce((sum, line) => sum + line.unitSalePrice * line.quantity, 0);
+  const subtotal = items.reduce((sum, { product, quantity }, i) => {
+    const original = Math.round((product.originalPrice ?? 0) * 100);
+    return sum + Math.max(original, lines[i].unitSalePrice) * quantity;
+  }, 0);
+
+  function updateBilling(field: keyof typeof billing, value: string) {
+    setBilling((prev) => ({ ...prev, [field]: value }));
   }
 
   return (
@@ -140,12 +99,19 @@ export default function CheckoutPage() {
         </h1>
 
         <p className="mt-1 text-sm text-neon-gray">
-          Checkout preview only. Orders, payments and coupons are currently unavailable.
+          Test mode · No game keys will be delivered.
         </p>
       </div>
 
       <div className="max-w-380 mx-auto grid grid-cols-1 lg:grid-cols-[1fr_380px] gap-8 items-start">
-        <fieldset disabled className="flex min-w-0 flex-col gap-4">
+        <PaymentForm
+          storageKey={`neonkeys:checkout:${account.id}:${cartKey}`}
+          lines={lines}
+          amount={total}
+          email={email}
+          billing={billing}
+          onPricesChanged={setPrices}
+        >
 
           <div className="bg-neon-gradient rounded-xl p-[1.5px]">
             <div className="rounded-xl bg-black overflow-hidden">
@@ -162,6 +128,8 @@ export default function CheckoutPage() {
 
                 <input
                   type="email"
+                  required
+                  autoComplete="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="name@example.com"
@@ -193,15 +161,15 @@ export default function CheckoutPage() {
                         }
                         className="appearance-none w-full bg-black border border-neon-gray rounded-lg px-3 py-2.5 text-sm text-neon-white outline-none focus:border-neon-pink transition-colors"
                       >
-                        <option value="Portugal">
+                        <option value="PT">
                           Portugal
                         </option>
 
-                        <option value="Brazil">
+                        <option value="BR">
                           Brazil
                         </option>
 
-                        <option value="Spain">
+                        <option value="ES">
                           Spain
                         </option>
                       </select>
@@ -255,115 +223,7 @@ export default function CheckoutPage() {
             </div>
           </div>
 
-          <div className="bg-neon-gradient rounded-xl p-[1.5px]">
-            <div className="rounded-xl bg-black p-5">
-
-              <CheckoutSectionTitle
-                number="3"
-                title="PAYMENT METHOD"
-              />
-
-              <div className="flex flex-col gap-1.5">
-                {paymentMethods.map((method) => {
-                  const selected =
-                    paymentMethod === method.id;
-
-                  return (
-                    <button
-                      key={method.id}
-                      type="button"
-                      onClick={() =>
-                        setPaymentMethod(method.id)
-                      }
-                      className={`
-                        w-full min-h-12
-                        flex items-center gap-3
-                        rounded-md
-                        border
-                        px-2.5 py-1.5
-                        text-left
-                        transition-colors
-                        ${
-                          selected
-                            ? "border-neon-pink"
-                            : "border-neon-gray"
-                        }
-                      `}
-                    >
-                      <span
-                        className={`
-                          shrink-0
-                          w-4 h-4
-                          rounded-full
-                          border
-                          flex items-center justify-center
-                          ${
-                            selected
-                              ? "border-neon-pink bg-neon-pink"
-                              : "border-neon-gray"
-                          }
-                        `}
-                      >
-                        {selected && (
-                          <span className="w-1.5 h-1.5 rounded-full bg-black" />
-                        )}
-                      </span>
-
-                      <span className="flex flex-col flex-1">
-                        <span className="text-xs font-medium text-neon-white">
-                          {method.name}
-                        </span>
-
-                        <span className="text-[9px] text-neon-gray">
-                          {method.description}
-                        </span>
-                      </span>
-
-                      <div className="flex items-center justify-center gap-1 shrink-0">
-                        <div className="w-16 h-6 rounded bg-neon-gray/20 flex items-center justify-center text-[8px] text-neon-gray">
-                          ICON
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Terms */}
-              <label className="flex items-start gap-2 mt-3 cursor-pointer">
-                <input
-                  type="checkbox"
-                  className="mt-0.5 accent-pink-600"
-                />
-
-                <span className="text-[9px] text-neon-gray leading-relaxed">
-                  I have read and agree to the{" "}
-                  <Link
-                    href="/terms"
-                    className="text-neon-pink hover:underline"
-                  >
-                    Terms of Service
-                  </Link>{" "}
-                  and{" "}
-                  <Link
-                    href="/privacy"
-                    className="text-neon-pink hover:underline"
-                  >
-                    Privacy Policy
-                  </Link>
-                </span>
-              </label>
-
-              <button
-                type="button"
-                disabled
-                className="w-full mt-4 bg-neon-gradient text-neon-white font-medium text-sm tracking-wide rounded-md py-3 flex items-center justify-center gap-2 hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-opacity"
-              >
-                COMPLETE PURCHASE
-              </button>
-            </div>
-          </div>
-        </fieldset>
+        </PaymentForm>
 
         <aside className="bg-neon-gradient rounded-xl p-[1.5px]">
           <div className="rounded-xl bg-black p-5">
@@ -374,7 +234,7 @@ export default function CheckoutPage() {
 
             {/* Products */}
             <div className="flex flex-col gap-4">
-              {items.map(({ product, quantity }) => (
+              {items.map(({ product, quantity }, index) => (
                 <div
                   key={product.id}
                   className="flex items-center gap-3"
@@ -394,12 +254,12 @@ export default function CheckoutPage() {
                       </p>
 
                       <span className="text-sm font-semibold text-neon-white whitespace-nowrap">
-                        {formatPrice(product.price * quantity)}
+                        {formatPrice(lines[index].unitSalePrice * quantity / 100)}
                       </span>
                     </div>
 
                     <p className="mt-1 text-xs text-neon-gray font-semibold">
-                      Steam Key GLOBAL
+                      {quantity} × {product.platform} · {product.region}
                     </p>
                   </div>
                 </div>
@@ -409,7 +269,7 @@ export default function CheckoutPage() {
             {/* Coupon */}
             <div className="border-t border-neon-gray/30 mt-5 pt-4">
               <p className="text-md text-neon-white mb-2">
-                Have a coupon code?
+                Coupons are currently unavailable.
               </p>
 
               <div className="flex gap-2">
@@ -438,7 +298,7 @@ export default function CheckoutPage() {
                 <span>Subtotal</span>
 
                 <span>
-                  {formatPrice(subtotal)}
+                  {formatPrice(subtotal / 100)}
                 </span>
               </div>
 
@@ -446,7 +306,7 @@ export default function CheckoutPage() {
                 <span>Discount</span>
 
                 <span>
-                  -{formatPrice(discount)}
+                  -{formatPrice((subtotal - total) / 100)}
                 </span>
               </div>
             </div>
@@ -458,7 +318,7 @@ export default function CheckoutPage() {
               </span>
 
               <span className="text-2xl font-semibold text-neon-white">
-                {formatPrice(total)}
+                {formatPrice(total / 100)}
               </span>
             </div>
           </div>
@@ -513,6 +373,7 @@ function CheckoutInput({
 
       <input
         type="text"
+        required
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}

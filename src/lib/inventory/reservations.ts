@@ -32,10 +32,11 @@ interface ReservationResult {
 
 type Reservation = HydratedDocument<ReservationIdentity & {
   productId: Types.ObjectId;
+  paymentOrderId?: Types.ObjectId;
   quantity: number;
   keyIds: Types.ObjectId[];
   status: ReservationStatus;
-  expiresAt: Date;
+  expiresAt?: Date;
   releasedAt?: Date;
   deliveredAt?: Date;
   releaseReason?: ReleaseReason;
@@ -47,8 +48,8 @@ export class ReservationExpiredError extends Error {
   }
 }
 
-class OutOfStockError extends Error {
-  constructor() {
+export class OutOfStockError extends Error {
+  constructor(public productId: string) {
     super("Out of stock");
   }
 }
@@ -73,7 +74,7 @@ function toResult(reservation: Reservation): ReservationResult {
   };
 }
 
-async function transaction<T>(work: (session: ClientSession) => Promise<T>): Promise<T> {
+export async function inventoryTransaction<T>(work: (session: ClientSession) => Promise<T>): Promise<T> {
   const session: ClientSession = await ProductKeyModel.startSession();
   try {
     // O driver pode repetir o callback. Apenas o resultado confirmado sai daqui.
@@ -141,12 +142,97 @@ async function settle(
   session: ClientSession,
 ) {
   if (reservation.status !== "reserved") return;
+  if (reservation.paymentOrderId) throw new Error("Payment reconciliation required");
 
   const now = new Date();
+  if (!reservation.expiresAt) throw new Error("Missing reservation expiration");
   if (reservation.expiresAt <= now) {
     await finish(reservation, "expired", now, session);
   } else if (operation !== "replay") {
     await finish(reservation, operation === "deliver" ? "delivered" : "cancelled", now, session);
+  }
+}
+
+async function allocateKeys(
+  filter: ReservationIdentity,
+  productObjectId: Types.ObjectId,
+  quantity: number,
+  expiresAt: Date,
+  session: ClientSession,
+  payment?: { _id: Types.ObjectId; paymentOrderId: Types.ObjectId },
+) {
+  // Versões anteriores na base partilhada procuram apenas expiresAt.
+  // Nunca publicar um prazo de libertação local para stock ligado à Stripe.
+  const lifetime = payment ?? { expiresAt };
+  const [reservation] = await InventoryReservationModel.create(
+    [{ ...filter, ...lifetime, productId: productObjectId, quantity, keyIds: [], status: "reserved" }],
+    { session },
+  );
+
+  const keyIds: Types.ObjectId[] = [];
+  for (let index = 0; index < quantity; index++) {
+    const key = await ProductKeyModel.findOneAndUpdate(
+      { productId: productObjectId, status: "available", deliveredAt: null, reservationItemId: null },
+      {
+        $set: {
+          status: "reserved",
+          reservationItemId: `${reservation._id}:${index}`,
+          reservationSource: filter.source,
+          reservedAt: new Date(),
+          reservationExpiresAt: payment ? null : expiresAt,
+        },
+      },
+      { returnDocument: "after", sort: { createdAt: 1, _id: 1 }, session },
+    );
+    if (!key) throw new OutOfStockError(productObjectId.toString());
+    keyIds.push(key._id);
+  }
+
+  reservation.keyIds = keyIds;
+  await reservation.save({ session });
+  if (expiresAt.getTime() <= Date.now()) throw new ReservationExpiredError();
+  return toResult(reservation);
+}
+
+export interface CheckoutLine {
+  productId: Types.ObjectId;
+  quantity: number;
+  reservationId: Types.ObjectId;
+  reservationReference: string;
+}
+
+// A encomenda e todas as linhas partilham a transação do chamador.
+export async function reserveCheckoutLine(
+  session: ClientSession,
+  orderId: Types.ObjectId,
+  line: CheckoutLine,
+  expiresAt: Date,
+) {
+  return allocateKeys(
+    { source: "neonkeys", referenceId: line.reservationReference },
+    line.productId, line.quantity, expiresAt, session,
+    { _id: line.reservationId, paymentOrderId: orderId },
+  );
+}
+
+// Usar exclusivamente na transação que regista o cancelamento confirmado.
+export async function releaseCanceledCheckout(
+  session: ClientSession,
+  orderId: Types.ObjectId,
+  lines: CheckoutLine[],
+) {
+  for (const line of lines) {
+    const reservation = await InventoryReservationModel.findOne({
+      _id: line.reservationId,
+      paymentOrderId: orderId,
+      source: "neonkeys",
+      referenceId: line.reservationReference,
+      productId: line.productId,
+      quantity: line.quantity,
+      status: "reserved",
+    }).session(session);
+    if (!reservation) throw new Error("Checkout reservation mismatch");
+    await finish(reservation, "cancelled", new Date(), session);
   }
 }
 
@@ -186,45 +272,18 @@ export async function reserveKeys(input: ReserveKeysInput): Promise<ReservationR
     }).session(session);
     if (!product) throw new Error("Product is not available");
 
-    const [reservation] = await InventoryReservationModel.create(
-      [{ ...filter, productId: productObjectId, quantity, keyIds: [], status: "reserved", expiresAt }],
-      { session },
-    );
-
-    const keyIds: Types.ObjectId[] = [];
-    for (let index = 0; index < quantity; index++) {
-      const key = await ProductKeyModel.findOneAndUpdate(
-        { productId: productObjectId, status: "available", deliveredAt: null, reservationItemId: null },
-        {
-          $set: {
-            status: "reserved",
-            reservationItemId: `${reservation._id}:${index}`,
-            reservationSource: filter.source,
-            reservedAt: new Date(),
-            reservationExpiresAt: expiresAt,
-          },
-        },
-        { returnDocument: "after", sort: { createdAt: 1, _id: 1 }, session },
-      );
-      if (!key) throw new OutOfStockError();
-      keyIds.push(key._id);
-    }
-
-    reservation.keyIds = keyIds;
-    await reservation.save({ session });
-    if (expiresAt.getTime() <= Date.now()) throw new ReservationExpiredError();
-    return toResult(reservation);
+    return allocateKeys(filter, productObjectId, quantity, expiresAt, session);
   }
 
   async function attempt() {
     try {
-      return await transaction(allocate);
+      return await inventoryTransaction(allocate);
     } catch (error) {
       if (!(error && typeof error === "object" && "code" in error && error.code === 11000)) {
         throw error;
       }
       // A transação que perdeu a corrida já terminou. Revalidar também o prazo.
-      return transaction(async (session) => {
+      return inventoryTransaction(async (session) => {
         const existing = await InventoryReservationModel.findOne(filter).session(session);
         if (!existing) throw error;
         return replay(existing, session);
@@ -246,7 +305,7 @@ export async function reserveKeys(input: ReserveKeysInput): Promise<ReservationR
 export async function deliverKeys(input: ReservationIdentity) {
   const filter = identity(input);
   await connectDB();
-  const reservation = await transaction(async (session) => {
+  const reservation = await inventoryTransaction(async (session) => {
     const current: Reservation | null =
       await InventoryReservationModel.findOne(filter).session(session);
     if (!current) throw new Error("Reservation not found");
@@ -281,7 +340,7 @@ export async function deliverKeys(input: ReservationIdentity) {
 export async function releaseKeys(input: ReservationIdentity) {
   const filter = identity(input);
   await connectDB();
-  return transaction(async (session) => {
+  return inventoryTransaction(async (session) => {
     const reservation = await InventoryReservationModel.findOne(filter).session(session);
     if (!reservation) throw new Error("Reservation not found");
     if (reservation.status === "delivered") {
@@ -311,6 +370,7 @@ export async function recoverExpiredReservations({
   const filter = {
     ...(productId && { productId: new Types.ObjectId(productId) }),
     status: "reserved",
+    paymentOrderId: { $exists: false },
     expiresAt: { $lte: new Date() },
   };
   const candidates = await InventoryReservationModel.find(filter)
@@ -323,7 +383,7 @@ export async function recoverExpiredReservations({
   let failed = 0;
   for (const { _id } of candidates) {
     try {
-      const changed = await transaction(async (session) => {
+      const changed = await inventoryTransaction(async (session) => {
         const reservation = await InventoryReservationModel.findOne({ ...filter, _id }).session(session);
         if (!reservation) return false;
         await finish(reservation, "expired", new Date(), session);

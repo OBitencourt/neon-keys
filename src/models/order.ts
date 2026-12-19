@@ -6,14 +6,17 @@ const orderItemSchema = new Schema(
     name: { type: String, required: true },
     image: { type: String, default: "" },
     platform: { type: String, required: true },
-    quantity: { type: Number, required: true, min: 1 },
-    unitSalePrice: { type: Number, required: true, min: 0 },
-    unitCostPrice: { type: Number, required: true, min: 0 }, // cêntimos
-    supplier: { type: String, required: true },
-    supplierProductId: { type: String, required: true },
+    quantity: { type: Number, required: true, min: 1, validate: Number.isSafeInteger },
+    unitSalePrice: { type: Number, required: true, min: 0, validate: Number.isSafeInteger },
+    reservationId: { type: Schema.Types.ObjectId, ref: "InventoryReservation" },
+    reservationReference: String,
+    // Campos legados de encomendas a fornecedores.
+    unitCostPrice: { type: Number, min: 0 },
+    supplier: String,
+    supplierProductId: String,
     supplierOfferId: { type: String },
 
-    // Guardar CIFRADAS (ver src/lib/crypto.ts)
+    // Apenas para leitura de documentos antigos. O inventário próprio usa referências.
     keys: {
       type: [
         {
@@ -21,7 +24,8 @@ const orderItemSchema = new Schema(
           revealedAt: { type: Date, default: null },
         },
       ],
-      default: [],
+      default: undefined,
+      select: false,
     },
 
     // Estado da compra ao fornecedor, por linha
@@ -52,12 +56,17 @@ const orderSchema = new Schema(
       },
     },
     currency: { type: String, required: true, uppercase: true, default: "EUR" },
-    subtotal: { type: Number, required: true, min: 0 },
-    total: { type: Number, required: true, min: 0 },
+    subtotal: { type: Number, required: true, min: 0, validate: Number.isSafeInteger },
+    total: { type: Number, required: true, min: 0, validate: Number.isSafeInteger },
+    attemptId: String,
+    checkoutExpiresAt: Date,
+    stripeStatus: String,
+    paymentLock: String,
+    paymentLockUntil: Date,
 
     paymentStatus: {
       type: String,
-      enum: ["pending", "processing", "paid", "failed", "refunded"],
+      enum: ["pending", "processing", "paid", "failed", "refunded", "canceled"],
       default: "pending",
       index: true,
     },
@@ -77,5 +86,9 @@ const orderSchema = new Schema(
 );
 
 orderSchema.index({ paymentStatus: 1, fulfillmentStatus: 1, lockedUntil: 1 });
+orderSchema.index({ attemptId: 1 }, { unique: true, sparse: true });
+orderSchema.index({ userId: 1, paymentStatus: 1, checkoutExpiresAt: 1 });
+
+orderSchema.index({ "items.productId": 1, checkoutExpiresAt: 1 });
 
 export const OrderModel = models.Order ?? model("Order", orderSchema);

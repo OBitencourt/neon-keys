@@ -227,15 +227,14 @@ export default async function ProductPage({
                   </p>
 
                   <p className="text-white text-xs sm:text-sm">
-                    Your key will be delivered after payment
-                    confirmation and order processing.
+                    Test payments do not deliver game keys.
                   </p>
                 </div>
               </div>
             </div>
 
             <p className="text-zinc-500 text-sm text-center font-regular">
-              Express Checkout ⓘ
+              Test payments only
             </p>
           </div>
         </div>

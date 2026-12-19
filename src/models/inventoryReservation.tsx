@@ -21,6 +21,9 @@ const inventoryReservationSchema = new Schema(
       required: true,
     },
 
+    // Impede a expiração local enquanto o pagamento puder ser confirmado.
+    paymentOrderId: { type: Schema.Types.ObjectId, ref: "Order" },
+
     quantity: {
       type: Number,
       required: true,
@@ -43,9 +46,12 @@ const inventoryReservationSchema = new Schema(
       index: true,
     },
 
+    // O prazo Stripe pertence à encomenda e nunca ativa a expiração genérica.
     expiresAt: {
       type: Date,
-      required: true,
+      required: function (this: { paymentOrderId?: unknown }) {
+        return !this.paymentOrderId;
+      },
     },
 
     deliveredAt: {

@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { headers } from "next/headers";
 import { auth } from "@/src/lib/auth";
+import { CheckoutAccountProvider } from "@/src/components/checkout/account";
 
 export default async function CheckoutLayout({
   children,
@@ -13,5 +14,9 @@ export default async function CheckoutLayout({
     redirect("/login?redirect=/checkout");
   }
 
-  return <>{children}</>;
+  return (
+    <CheckoutAccountProvider value={{ id: session.user.id, email: session.user.email }}>
+      {children}
+    </CheckoutAccountProvider>
+  );
 }

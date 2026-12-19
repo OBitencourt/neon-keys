@@ -11,7 +11,7 @@ import ts from "typescript";
 
 // Executa o serviço real com coleções em memória. Não simula os bloqueios
 // do MongoDB, que são cobertos pelo ensaio opt-in em testInventory.ts.
-let keys, reservations, input, failRead;
+let keys, reservations, input, failRead, orders, products;
 
 function update(doc, change) {
   Object.assign(doc, change.$set);
@@ -20,11 +20,13 @@ function update(doc, change) {
 
 const session = {
   async withTransaction(work) {
+    const savedOrders = orders.map((doc) => ({ ...doc }));
     const savedKeys = keys.map((doc) => ({ ...doc }));
     const savedReservations = reservations.map((doc) => ({ ...doc }));
     try {
       return await work(this);
     } catch (error) {
+      orders = savedOrders;
       keys = savedKeys;
       reservations = savedReservations;
       throw error;
@@ -53,7 +55,7 @@ const ProductKeyModel = {
 const InventoryReservationModel = {
   async init() {},
   async create([data]) {
-    const doc = { ...data, _id: new ObjectId(), async save() {} };
+    const doc = { _id: new ObjectId(), ...data, async save() {} };
     reservations.push(doc);
     return [doc];
   },
@@ -71,13 +73,52 @@ const InventoryReservationModel = {
   },
 };
 
+const duplicate = () => Object.assign(new Error("duplicate"), { code: 11000 });
+const OrderModel = {
+  async init() {},
+  async create([data]) {
+    if (orders.some((item) => item.attemptId === data.attemptId)) throw duplicate();
+    const order = { ...data, createdAt: new Date() };
+    orders.push(order);
+    return [{ toObject: () => ({ ...order }) }];
+  },
+  findOne(filter) {
+    return { lean: () => orders.find(sift(filter)) };
+  },
+  find(filter) {
+    const rows = orders.filter(sift(filter));
+    return { sort: () => ({ limit: (size) => ({ lean: () => rows.slice(0, size) }) }) };
+  },
+  findOneAndUpdate(filter, change) {
+    const order = orders.find(sift(filter));
+    if (order) update(order, change);
+    return { lean: () => order ? { ...order } : null };
+  },
+  async updateOne(filter, change) {
+    const order = orders.find(sift(filter));
+    const id = change.$set?.stripePaymentIntentId;
+    if (id && orders.some((item) => item !== order && item.stripePaymentIntentId === id)) throw duplicate();
+    if (order) update(order, change);
+    return { matchedCount: order ? 1 : 0 };
+  },
+};
+
+const ProductModel = {
+  exists: () => ({ session: () => true }),
+  find(filter) {
+    const rows = products.filter(sift(filter));
+    return { select: () => ({ session: () => ({ lean: () => rows }) }) };
+  },
+};
+
 const load = createJiti(import.meta.url, {
   tryNative: false,
   tsconfigPaths: true,
   virtualModules: {
     "server-only": {},
     "@/src/lib/mongodb": { connectDB: async () => {} },
-    "@/src/models/product": { ProductModel: { exists: () => ({ session: () => true }) } },
+    "@/src/models/product": { ProductModel },
+    "@/src/models/order": { OrderModel },
     "@/src/models/productKey": { ProductKeyModel },
     "@/src/models/inventoryReservation": { InventoryReservationModel },
     "./encryption": {
@@ -108,6 +149,8 @@ beforeEach(() => {
     expiresAt: new Date(Date.now() + 60_000),
   };
   failRead = false;
+  orders = [];
+  products = [];
   reservations = [];
   keys = [syntheticKey(input.productId, 1)];
 });
@@ -276,9 +319,9 @@ function route(path, env, modules) {
   const exports = {};
   const require = createRequire(import.meta.url);
   runInNewContext(outputText, {
-    exports, Response, Date, Error, process: { env },
+    exports, Response, Date, Error, URL, process: { env },
     require(id) {
-      if (id === "node:crypto" || id === "zod") return require(id);
+      if (id === "node:crypto" || id === "zod" || id === "mongoose") return require(id);
       assert(Object.hasOwn(modules, id), "Unexpected route dependency");
       return modules[id];
     },
@@ -354,4 +397,445 @@ test("callbacks Eneba simulados mantêm RESERVE, PROVIDE e CANCEL idempotentes",
   assert.deepEqual(replay.auctions, delivery.auctions);
   assert.equal((await send("CANCEL", paid)).status, 200);
   assert.equal(keys[0].status, "delivered");
+});
+
+const orderService = load("../src/lib/payments/orders.ts");
+const inventory = load("../src/lib/inventory/reservations.ts");
+
+function paymentFixture() {
+  const productId = input.productId;
+  products.push({ _id: productId, source: "manual", type: "Game", status: "active",
+    name: "Synthetic", platform: "PC", salePrice: 10.01 });
+  const start = { attemptId: randomUUID(), items: [{ productId, quantity: 1 }] };
+  const person = { id: randomUUID(), email: "buyer@example.invalid" };
+  const intents = new Map();
+  const calls = [];
+  const paymentIntents = {
+    async create(params, { idempotencyKey }) {
+      calls.push(idempotencyKey);
+      if (!intents.has(idempotencyKey)) {
+        intents.set(idempotencyKey, { ...params, livemode: false, id: randomUUID(),
+          payment_method_types: ["card", "mb_way", "revolut_pay", "link"],
+          client_secret: randomUUID(), status: "requires_payment_method" });
+      }
+      return intents.get(idempotencyKey);
+    },
+    async retrieve(id) {
+      return [...intents.values()].find((item) => item.id === id);
+    },
+    async cancel(id) {
+      const current = await paymentIntents.retrieve(id);
+      current.status = "canceled";
+      return current;
+    },
+  };
+  const payments = route("../src/lib/payments/paymentIntent.ts", {}, {
+    "server-only": {},
+    "@/src/lib/mongodb": { connectDB: async () => {} },
+    "@/src/models/order": { OrderModel },
+    "@/src/lib/inventory/reservations": inventory,
+    "./orders": orderService,
+    "./stripe": { testStripe: () => ({ paymentIntents }) },
+  });
+  async function send(body = start, user = person) {
+    const { POST } = route("../app/api/checkout/payment-intent/route.ts", {}, {
+      "@/src/lib/auth": { auth: { api: { getSession: async () => user && { user } } } },
+      "@/src/lib/payments/orders": orderService,
+      "@/src/lib/payments/paymentIntent": payments,
+    });
+    const res = await POST(new Request("https://example.invalid/api/checkout/payment-intent", {
+      method: "POST", headers: { "content-type": "application/json", origin: "https://example.invalid" },
+      body: JSON.stringify(body),
+    }));
+    assert.match(res.headers.get("cache-control"), /no-store/);
+    return { status: res.status, body: await res.json() };
+  }
+  function addProduct() {
+    const id = new ObjectId().toString();
+    products.push({ ...products[0], _id: id, salePrice: 5.29 });
+    start.items.push({ productId: id, quantity: 2 });
+    keys.push(syntheticKey(id, 2), syntheticKey(id, 3));
+  }
+  const action = (action) => send({ attemptId: start.attemptId, action });
+  return { send, action, start, calls, intents, paymentIntents, addProduct };
+}
+
+test("checkout exige sessão e recusa montantes, linhas duplicadas e identificadores Stripe do cliente", async () => {
+  const { send, start, calls } = paymentFixture();
+  assert.equal((await send(start, null)).status, 401);
+  for (const extra of [{ amount: 1 }, { items: [{ ...start.items[0], price: 1 }] },
+    { items: [...start.items, ...start.items] }, { stripePaymentIntentId: randomUUID() }]) {
+    assert.equal((await send({ ...start, ...extra })).status, 400);
+  }
+  assert.equal(orders.length + reservations.length + calls.length, 0);
+});
+
+test("checkout rejeita inativos, fornecedores e preços com frações de cêntimo", async () => {
+  const { send, calls } = paymentFixture();
+  products[0].status = "inactive";
+  assert.equal((await send()).status, 409);
+  Object.assign(products[0], { status: "active", source: "supplier" });
+  assert.equal((await send()).status, 409);
+  Object.assign(products[0], { source: "manual", salePrice: 1.111 });
+  assert.equal((await send()).status, 409);
+  assert.equal(orders.length + reservations.length + calls.length, 0);
+});
+
+test("checkout sem stock na última linha reverte toda a encomenda e as reservas", async () => {
+  const { send, addProduct, calls } = paymentFixture();
+  addProduct();
+  keys.pop();
+  assert.equal((await send()).status, 409);
+  assert.equal(orders.length + reservations.length + calls.length, 0);
+  assert.ok(keys.every((item) => item.status === "available"));
+});
+
+test("checkout com duas linhas conserva preços, reservas, tentativa e Intent em reenvios", async () => {
+  const { send, action, addProduct, calls, start, intents } = paymentFixture();
+  addProduct();
+  const first = await send();
+  assert.equal(first.status, 200);
+  assert.equal(first.body.amount, 2059);
+  const [intent] = intents.values();
+  assert.equal(intent.currency, "eur");
+  assert.equal(intent.amount, 2059);
+  assert.equal(first.body.clientSecret, intent.client_secret);
+  assert.equal(JSON.stringify(orders).includes(intent.client_secret), false);
+  assert.equal(orders[0].stripePaymentIntentId, intent.id);
+  assert.equal(orders[0].fulfillmentStatus, "pending");
+  assert.ok(orders[0].items.every((line, i) =>
+    String(line.reservationId) === String(reservations[i]._id) && !line.keys));
+  products[0].salePrice = 99;
+  start.items.reverse();
+  assert.deepEqual(await send(), first);
+  assert.deepEqual((await action("status")).body, { state: "pending" });
+  start.items.pop();
+  assert.equal((await send()).status, 409);
+  assert.equal(orders.length, 1);
+  assert.equal(reservations.length, 2);
+  assert.equal(calls.length, 1);
+});
+
+test("outra conta não pode iniciar, consultar ou cancelar a mesma tentativa", async () => {
+  const { send, start } = paymentFixture();
+  assert.equal((await send()).status, 200);
+  const other = { id: randomUUID(), email: "other@example.invalid" };
+  assert.equal((await send(start, other)).status, 409);
+  for (const action of ["cancel", "status"]) {
+    assert.equal((await send({ action, attemptId: start.attemptId }, other)).status, 404);
+  }
+  assert.equal(orders.length, 1);
+  assert.equal(keys[0].status, "reserved");
+});
+
+test("resposta de criação perdida retém stock e repete a mesma chave idempotente", async (t) => {
+  const { send, calls, intents, paymentIntents } = paymentFixture();
+  const create = paymentIntents.create;
+  t.mock.method(paymentIntents, "create", async (...args) => {
+    await create(...args);
+    throw new Error("transport");
+  }, { times: 1 });
+  assert.equal((await send()).status, 503);
+  assert.equal(keys[0].status, "reserved");
+  assert.equal(orders[0].stripePaymentIntentId, undefined);
+  assert.equal((await send()).status, 200);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0], calls[1]);
+  assert.equal(intents.size, 1);
+});
+
+test("criação incerta antiga exige revisão manual sem repetir nem libertar", async (t) => {
+  const { send, action, paymentIntents } = paymentFixture();
+  const create = t.mock.method(paymentIntents, "create", async () => { throw new Error("transport"); });
+  assert.equal((await send()).status, 503);
+  orders[0].createdAt = new Date(0);
+  assert.equal((await action("cancel")).status, 409);
+  assert.equal(create.mock.callCount(), 1);
+  assert.equal(keys[0].status, "reserved");
+});
+
+test("expiração local não permite entrega, libertação genérica nem cancelamento incerto", async (t) => {
+  const { send, action, paymentIntents, addProduct } = paymentFixture();
+  addProduct();
+  await send();
+  orders[0].checkoutExpiresAt = new Date(0);
+  expire();
+  assert.equal((await recoverExpiredReservations(input)).released, 0);
+  const ref = { source: "neonkeys", referenceId: reservations[0].referenceId };
+  await assert.rejects(deliverKeys(ref), /reconciliation/);
+  await assert.rejects(releaseKeys(ref), /reconciliation/);
+  t.mock.method(paymentIntents, "cancel", async () => { throw new Error("transport"); }, { times: 1 });
+  assert.equal((await send()).status, 503);
+  assert.ok(keys.every((item) => item.status === "reserved"));
+  assert.deepEqual((await action("status")).body, { state: "canceled" });
+  assert.deepEqual((await action("cancel")).body, { state: "canceled" });
+  assert.ok(keys.every((item) => item.status === "available"));
+  assert.ok(reservations.every((item) => item.status === "released"));
+});
+
+test("pagamento em processamento ou com sucesso após o prazo fica protegido sem entrega", async () => {
+  const { send, action, intents } = paymentFixture();
+  await send();
+  orders[0].checkoutExpiresAt = new Date(0);
+  const [intent] = intents.values();
+  for (const status of ["processing", "succeeded"]) {
+    intent.status = status;
+    assert.deepEqual((await action("cancel")).body, { state: "processing" });
+    assert.equal(intent.status, status);
+    assert.equal(orders[0].paymentStatus, "processing");
+    assert.equal(orders[0].stripeStatus, status);
+    assert.equal(keys[0].status, "reserved");
+  }
+});
+
+test("Intent de outra encomenda, live ou com montante divergente nunca devolve o segredo", async () => {
+  const { send, intents } = paymentFixture();
+  await send();
+  const [intent] = intents.values();
+  for (const change of [{ livemode: true }, { amount: 1 }, { metadata: { orderId: randomUUID() } }]) {
+    const saved = { ...intent };
+    Object.assign(intent, change);
+    const response = await send();
+    assert.equal(response.status, 409);
+    assert.equal(response.body.clientSecret, undefined);
+    Object.assign(intent, saved);
+  }
+});
+
+test("índice único impede associar um PaymentIntent duplicado a duas encomendas", async (t) => {
+  const { send, start, paymentIntents } = paymentFixture();
+  await send();
+  keys.push(syntheticKey(input.productId, 2));
+  const create = paymentIntents.create;
+  t.mock.method(paymentIntents, "create", async (...args) =>
+    ({ ...await create(...args), id: orders[0].stripePaymentIntentId }));
+  const result = await send({ ...start, attemptId: randomUUID() });
+  assert.equal(result.status, 503);
+  assert.equal(result.body.clientSecret, undefined);
+  assert.equal(orders[1].stripePaymentIntentId, undefined);
+});
+
+test("tentativas concorrentes durante criação não obtêm outro Intent", async (t) => {
+  const { send, paymentIntents, calls } = paymentFixture();
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const create = paymentIntents.create;
+  t.mock.method(paymentIntents, "create", async (...args) => {
+    entered.resolve();
+    await release.promise;
+    return create(...args);
+  });
+  const first = send();
+  await entered.promise;
+  try {
+    assert.equal((await send()).status, 409);
+  } finally {
+    release.resolve();
+  }
+  assert.equal((await first).status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal(orders.length, 1);
+});
+
+test("falta de stock recupera apenas após cancelar a tentativa vencida de um comprador ausente", async () => {
+  const { send, start, intents } = paymentFixture();
+  const original = await send();
+  const other = { id: randomUUID(), email: "other@example.invalid" };
+  const next = { ...start, attemptId: randomUUID() };
+  assert.equal((await send(next, other)).status, 409);
+  const [abandoned] = intents.values();
+  assert.equal(abandoned.status, "requires_payment_method");
+  orders[0].checkoutExpiresAt = new Date(0);
+  const fresh = await send(next, other);
+  assert.equal(fresh.status, 200);
+  assert.notEqual(fresh.body.clientSecret, original.body.clientSecret);
+  assert.equal(abandoned.status, "canceled");
+  assert.equal(reservations[0].status, "released");
+  assert.equal(orders[1].userId, other.id);
+  assert.equal(reservations[1].status, "reserved");
+  assert.equal(keys[0].reservationItemId, reservations[1]._id + ":0");
+  assert.deepEqual((await send()).body, { state: "canceled" });
+});
+
+test("cancelamento com incongruência na última reserva reverte o lote e permite reconciliação", async () => {
+  const { addProduct, send, action } = paymentFixture();
+  addProduct();
+  await send();
+  const saved = keys[2].reservationItemId;
+  keys[2].reservationItemId = "foreign";
+  assert.equal((await action("cancel")).status, 503);
+  assert.ok(keys.every((item) => item.status === "reserved"));
+  assert.equal(orders[0].paymentStatus, "pending");
+  keys[2].reservationItemId = saved;
+  assert.deepEqual((await action("status")).body, { state: "canceled" });
+  assert.ok(keys.every((item) => item.status === "available"));
+});
+
+test("se o pagamento vencer a corrida de cancelamento, conserva todo o stock", async (t) => {
+  const { send, action, paymentIntents, intents } = paymentFixture();
+  await send();
+  orders[0].checkoutExpiresAt = new Date(0);
+  const [intent] = intents.values();
+  t.mock.method(paymentIntents, "cancel", async () => {
+    intent.status = "succeeded";
+    throw new Error("state changed");
+  });
+  assert.equal((await action("cancel")).status, 503);
+  assert.deepEqual((await action("status")).body, { state: "processing" });
+  assert.equal(keys[0].status, "reserved");
+  assert.equal(orders[0].fulfillmentStatus, "pending");
+});
+
+test("configuração Stripe recusa chaves ausentes ou live antes de instanciar o SDK", () => {
+  const env = {};
+  const { testStripe } = route("../src/lib/payments/stripe.ts", env, {
+    "server-only": {}, stripe: { default: class FakeStripe {} },
+  });
+  assert.throws(testStripe, /test configuration/);
+  env.STRIPE_SECRET_KEY = "sk_live_" + randomUUID();
+  env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY = "pk_test_" + randomUUID();
+  assert.throws(testStripe, /test configuration/);
+  env.STRIPE_SECRET_KEY = "sk_test_" + randomUUID();
+  assert.doesNotThrow(testStripe);
+  env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY = "pk_live_" + randomUUID();
+  assert.throws(testStripe, /test configuration/);
+});
+
+test("schema Mongoose aceita encomenda própria sem chaves nem fornecedor e declara índices únicos", async () => {
+  const { OrderModel: Model } = load("../src/models/order.ts");
+  const { send } = paymentFixture();
+  await send();
+  const doc = new Model(orders[0]);
+  await doc.validate();
+  assert.equal(doc.items[0].keys, undefined);
+  assert.equal(doc.items[0].supplier, undefined);
+  assert.equal(doc.items[0].reservationId.toString(), String(reservations[0]._id));
+  for (const field of ["attemptId", "stripePaymentIntentId"]) {
+    assert.ok(Model.schema.indexes().some(([index, options]) =>
+      index[field] && options.unique && options.sparse));
+  }
+  doc.items[0].unitSalePrice = 1.1;
+  await assert.rejects(doc.validate());
+});
+
+test("reservas Stripe não são elegíveis para a pesquisa de expiração da Etapa 1", async () => {
+  const { InventoryReservationModel: Model } = load("../src/models/inventoryReservation.tsx");
+  const { send } = paymentFixture();
+  await send();
+  const afterDeadline = new Date(orders[0].checkoutExpiresAt.getTime() + 1);
+  const legacyQuery = { status: "reserved", expiresAt: { $lte: afterDeadline } };
+  assert.equal(reservations.filter(sift(legacyQuery)).length, 0);
+  assert.equal(keys[0].reservationExpiresAt, null);
+  const doc = new Model(reservations[0]);
+  assert.equal(doc.expiresAt, undefined);
+  await doc.validate();
+  doc.paymentOrderId = undefined;
+  await assert.rejects(doc.validate(), /expiresAt/);
+  doc.expiresAt = afterDeadline;
+  await doc.validate();
+});
+
+const { deferredOptions, paymentElementOptions, confirmSelectedPayment } =
+  load("../src/components/checkout/paymentMethods.ts");
+
+test("Elements diferido e PaymentIntent permitem métodos dinâmicos com redirecionamento em EUR", async () => {
+  const { send, intents } = paymentFixture();
+  const response = await send();
+  const [intent] = intents.values();
+  assert.equal(response.status, 200);
+  assert.equal(intent.currency, "eur");
+  assert.equal(intent.automatic_payment_methods.enabled, true);
+  assert.equal(intent.automatic_payment_methods.allow_redirects, "always");
+  assert.equal(intent.allowed_payment_method_types, undefined);
+  assert.equal(intent.excluded_payment_method_types, undefined);
+  assert.deepEqual(response.body.paymentMethodTypes, intent.payment_method_types);
+
+  const options = deferredOptions(response.body.amount);
+  assert.equal(options.mode, "payment");
+  assert.equal(options.amount, intent.amount);
+  assert.equal(options.currency, intent.currency);
+  assert.equal(options.paymentMethodTypes, undefined);
+  assert.equal(options.allowedPaymentMethodTypes, undefined);
+  assert.equal(options.excludedPaymentMethodTypes, undefined);
+  for (const wallet of ["applePay", "googlePay", "link"]) {
+    assert.notEqual(paymentElementOptions.wallets?.[wallet], "never");
+  }
+  assert.notEqual(paymentElementOptions.fields.billingDetails.phone, "never");
+});
+
+test("seleção compatível confirma com o SDK e exige verificação do servidor", async () => {
+  const { send } = paymentFixture();
+  const { body } = await send();
+  const elements = {};
+  const return_url = "https://example.invalid/checkout";
+  for (const method of ["card", "mb_way", "revolut_pay", "apple_pay", "google_pay", "link"]) {
+    let calls = 0;
+    const stripe = {
+      async confirmPayment(options) {
+        calls++;
+        assert.equal(options.redirect, "if_required");
+        assert.equal(options.confirmParams.return_url, return_url);
+        assert.equal(options.elements, elements);
+        assert.equal(options.clientSecret, body.clientSecret);
+        return { paymentIntent: { status: "succeeded" } };
+      },
+    };
+    assert.equal(await confirmSelectedPayment(stripe, elements, body, method, { return_url }), "check_status");
+    assert.equal(calls, 1);
+  }
+  assert.equal(orders[0].paymentStatus, "pending");
+  assert.equal(orders[0].fulfillmentStatus, "pending");
+  assert.equal(keys[0].status, "reserved");
+});
+
+test("Pix ausente em EUR e tentativa antiga limitada a cartão bloqueiam confirmação incompatível", async () => {
+  const { send, intents } = paymentFixture();
+  const stripe = { confirmPayment: () => assert.fail("Confirmação inesperada") };
+  const { body } = await send();
+  assert.equal(await confirmSelectedPayment(stripe, {}, body, "pix", {}), "unavailable");
+  const [intent] = intents.values();
+  intent.payment_method_types = ["card"];
+  const retry = await send();
+  assert.deepEqual(retry.body.paymentMethodTypes, ["card"]);
+  for (const selected of [undefined, "mb_way", "revolut_pay", "link"]) {
+    assert.equal(await confirmSelectedPayment(stripe, {}, retry.body, selected, {}), "unavailable");
+  }
+  intent.payment_method_types = [];
+  const empty = await send();
+  assert.equal(empty.status, 409);
+  assert.equal(empty.body.clientSecret, undefined);
+  assert.equal(intents.size, 1);
+});
+
+test("regresso da autorização externa não volta a confirmar nem entrega durante processamento", async () => {
+  const { send, action, intents, calls } = paymentFixture();
+  await send();
+  const [intent] = intents.values();
+  intent.status = "requires_action";
+  intent.next_action = { type: "redirect_to_url" };
+  assert.deepEqual((await action("status")).body, { state: "requires_action" });
+  assert.deepEqual((await send()).body, { state: "requires_action" });
+  assert.equal(keys[0].status, "reserved");
+  intent.status = "processing";
+  orders[0].checkoutExpiresAt = new Date(0);
+  assert.deepEqual((await action("status")).body, { state: "processing" });
+  intent.status = "succeeded";
+  assert.deepEqual((await action("status")).body, { state: "processing" });
+  assert.equal(calls.length, 1);
+  assert.equal(orders[0].paymentStatus, "processing");
+  assert.equal(orders[0].fulfillmentStatus, "pending");
+  assert.equal(keys[0].status, "reserved");
+});
+
+test("autorização externa recusada permite tentar outro método no mesmo Intent", async () => {
+  const { send, action, intents, calls } = paymentFixture();
+  const { body } = await send();
+  const [intent] = intents.values();
+  intent.status = "requires_action";
+  assert.equal((await action("status")).body.state, "requires_action");
+  intent.status = "requires_payment_method";
+  assert.equal((await action("status")).body.state, "pending");
+  assert.deepEqual((await send()).body, body);
+  assert.equal(calls.length, 1);
+  assert.equal(keys[0].status, "reserved");
 });

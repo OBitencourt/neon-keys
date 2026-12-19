@@ -17,9 +17,6 @@ const trustBadges = [
 const paymentIcons = [
   "/visa-checkout.svg",
   "/mastercards-checkout.svg",
-  "/paypal-checkout.svg",
-  "/googlepay-checkout.svg",
-  "/pix-checkout.svg",
 ];
 
 export default function CartPage() {
@@ -146,7 +143,7 @@ export default function CartPage() {
 
           <div className="bg-neon-gradient rounded-2xl p-[1.5px]">
             <div className="flex flex-col items-center gap-2 rounded-2xl bg-black py-3 md:gap-3 md:py-4">
-              <p className="text-neon-gray text-xs">We accept secure payments</p>
+              <p className="text-neon-gray text-xs">Test payments only</p>
               <div className="flex items-center gap-2 md:gap-4">
                 {paymentIcons.map((icon) => (
                   <Image key={icon} src={icon} alt="Payment method" width={40} height={40} className="md:h-[50px] md:w-[50px]" />

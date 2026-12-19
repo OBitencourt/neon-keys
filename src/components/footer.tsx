@@ -23,9 +23,6 @@ const companyLinks = ["About Us", "Blog", "B2B", "Affiliates"];
 const paymentMethods = [
   { name: "Visa", icon: "/visa1.svg" },
   { name: "Mastercard", icon: "/mastercards1.svg" },
-  { name: "PayPal", icon: "/paypal1.png" },
-  { name: "Google Pay", icon: "/googlepay1.svg" },
-  { name: "Apple Pay", icon: "/applepay1.svg" },
 ];
 
 
