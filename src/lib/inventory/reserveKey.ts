@@ -2,6 +2,7 @@ import "server-only";
 
 import {
   reserveKeys,
+  ReservationExpiredError,
   type ReservationSource,
 } from "./reservations";
 
@@ -27,6 +28,7 @@ export async function reserveKey({
   });
 
   if (reservation.status === "released") {
+    if (reservation.releaseReason === "expired") throw new ReservationExpiredError();
     throw new Error("Reservation already released");
   }
 

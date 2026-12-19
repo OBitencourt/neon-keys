@@ -1,7 +1,7 @@
 # AGENTS.md — Neon Keys
 
 > Guia de trabalho para agentes de programação (incluindo Codex no VS Code).
-> **Revisão de 19/12/2026** · Etapa 0 na branch `testes`. Distinguir resultados locais, inspeção de código e integrações por validar. Confirmar caminhos, implementações, comandos e contratos reais antes de alterar código.
+> **Revisão de 19/12/2026** · Etapa 1 na branch `testes`. Distinguir resultados locais, inspeção de código e integrações por validar. Confirmar caminhos, implementações, comandos e contratos reais antes de alterar código.
 
 ## 1. Objetivo e prioridades
 
@@ -9,11 +9,10 @@ A **Neon Keys** é uma loja de chaves digitais de jogos. O administrador cadastr
 
 Prioridades após a auditoria e a estabilização inicial
 
-1. Corrigir a expiração das reservas e testar concorrência, idempotência e recuperação de falhas numa base isolada.
-2. Implementar encomendas, Stripe Checkout, confirmação, entrega e histórico sobre o inventário existente.
-3. Eneba: confirmar criação de anúncios, callbacks e sincronização de estoque.
-4. Preparação do lançamento: segurança, configuração dos ambientes, observabilidade e testes ponta a ponta.
-5. Melhorias estéticas e funcionalidades não essenciais apenas após estabilização do MVP.
+1. Implementar encomendas, Stripe Checkout, confirmação, entrega e histórico sobre o inventário existente.
+2. Eneba: confirmar criação de anúncios, callbacks e sincronização de estoque.
+3. Preparação do lançamento: segurança, configuração dos ambientes, observabilidade e testes ponta a ponta.
+4. Melhorias estéticas e funcionalidades não essenciais apenas após estabilização do MVP.
 
 **Estratégia de lançamento:** a venda direta na Neon Keys pode ser lançada antes da integração Eneba, se esta não estiver comprovadamente segura.
 
@@ -24,10 +23,10 @@ Prioridades após a auditoria e a estabilização inicial
 - **Persistência:** MongoDB; modelos de negócio com Mongoose.
 - **Pagamento pretendido:** Stripe Checkout alojado pela Stripe e webhooks assinados.
 - **Marketplace externo:** Eneba GraphQL, inicialmente Sandbox; modelo *Declared Stock*.
-- **Desenvolvimento local** e **Vercel Preview** da branch `testes` partilham intencionalmente o Atlas `neonkeys-staging` entre dois membros da equipa. O Docker é histórico e não é necessário. Não executar testes de escrita nesta base partilhada.
-- **Validação da ligação** em `src/lib/mongodb.ts`. A aplicação exige `MONGODB_URI`. Em desenvolvimento e com `VERCEL_ENV=preview` valida o nome da base e o domínio Atlas SRV antes da ligação. O ambiente local foi confirmado por leitura da configuração efetiva, sem ligação. Confirmar na Vercel o âmbito Preview, eventuais substituições da branch e o cluster correto. A validação local não identifica o cluster remoto da equipa.
-- **Testes automatizados com escrita** usam uma base dedicada `neonkeys-test`, com dados sintéticos e credenciais restritas. Os scripts usam `MONGODB_TEST_URI` do processo ou de `.env.test.local` via `scripts/testDatabase.mjs`. Nunca reutilizar os segredos, produtos ou chaves de staging. Executar isoladamente, sem variáveis de deploy e com `NODE_ENV=test`.
-- **Production** deve ter base, origens Better Auth, OAuth e segredos próprios. Com `VERCEL_ENV=production` a aplicação recusa as bases de staging e de testes. Confirmar a branch `master` e a configuração remota antes do lançamento. Nenhuma base de produção foi criada nesta etapa.
+- **Desenvolvimento local** e **Vercel Preview** da branch `testes` partilham intencionalmente o Atlas `neonkeys-staging` entre dois membros da equipa. O Docker é histórico e não é necessário. Não existe uma base adicional de testes. Usar exclusivamente esta base no desenvolvimento e no Preview.
+- **Validação da ligação** em `src/lib/mongodb.ts`. A aplicação exige `MONGODB_URI`. Em desenvolvimento e com `VERCEL_ENV=preview` valida o nome da base e o domínio Atlas SRV antes da ligação. Foi confirmada a ligação local ao Atlas de staging na Etapa 1. Confirmar na Vercel o âmbito Preview, eventuais substituições da branch e o cluster correto. A validação local não identifica o cluster remoto da equipa.
+- **Testes com escrita**. Apresentar previamente as operações e obter autorização explícita para cada execução. Usar apenas documentos sintéticos da própria execução em `neonkeys-staging`. Nunca alterar produtos, chaves ou reservas pré-existentes. A limpeza é transacional e limitada aos identificadores do ensaio.
+- **Production** deve ter base, origens Better Auth, OAuth e segredos próprios. Com `VERCEL_ENV=production` a aplicação recusa a base de staging. Confirmar a branch `master` e a configuração remota antes do lançamento. Nenhuma base de produção foi criada nesta etapa.
 
 Não inferir valores de variáveis, coleções, domínios ou credenciais a partir de exemplos antigos. Nunca colocar segredos no repositório ou nos relatórios.
 
@@ -75,6 +74,29 @@ Caminhos confirmados no repositório local
 - Cancelar ou expirar reserva devolve stock **apenas se a chave não tiver sido entregue**. Nunca repor automaticamente uma chave já revelada.
 - Um erro externo não pode fazer desaparecer produto, chave, encomenda ou reserva local; falhas e estados intermédios devem ser rastreáveis e recuperáveis.
 - Testar simultaneidade entre vendas na loja e na Eneba. A contagem `declaredStock` enviada à Eneba é uma projeção do stock; **não substitui** a reserva atómica local.
+
+### Expiração, entrega e recuperação (Etapa 1)
+
+- A identidade é o par único `source + referenceId`. Usar uma referência estável por linha de encomenda. Repetir a mesma referência com produto ou quantidade diferentes é um conflito. Não reutilizar uma referência libertada nem renovar o seu prazo através de um reenvio.
+- O chamador fornece `expiresAt` absoluto. Não existe um prazo Stripe predefinido. A Eneba mantém os sete dias provisórios da Sandbox. Quando o relógio do servidor atinge ou ultrapassa o prazo na decisão transacional, a reserva passa a `released` com `releaseReason: expired`. Um cancelamento anterior ao prazo usa `cancelled`. Reservas antigas sem motivo continuam legíveis. Não apagar reservas por TTL.
+- A mudança das chaves e da reserva usa uma transação com leitura snapshot e escrita majority. A atualização exige correspondência do produto, origem, estado, ID de cada chave e `reservationItemId`. Uma divergência aborta o lote. Uma entrega já confirmada nunca retorna ao stock. Repetir a entrega lê as mesmas chaves na ordem original, mesmo após falha de leitura ou passagem do prazo.
+- A repetição, o cancelamento e a entrega reavaliam a expiração de uma reserva aberta. Em caso de stock insuficiente, o serviço tenta recuperar um lote do mesmo produto e repete a alocação uma única vez. Uma entrega tardia confirma a libertação antes de lançar `ReservationExpiredError`. O futuro processador Stripe deve reconciliar pagamentos tardios com uma nova tentativa idempotente ou reembolso conforme política aprovada. Não atribuir automaticamente outra chave.
+- `recoverExpiredReservations({ productId, limit })` relê os candidatos em transações individuais. Limite de 25 por omissão, máximo 100. Fora de Production o produto é obrigatório. Os contadores `scanned`, `released` e `failed` permitem identificar falhas. Investigar inconsistências repetidas. Podem atrasar outros lotes.
+- A recuperação durante operações já está implementada. Sem tráfego ou agendamento, uma reserva vencida pode continuar a contar como indisponível até à próxima recuperação. O prazo lógico continua a impedir a entrega.
+
+### Agendamento futuro, ainda inativo
+
+A rota `GET /api/cron/inventory/expire` exige `VERCEL_ENV=production` e um Bearer válido de `CRON_SECRET`. Responde 404 fora de produção ou sem segredo, 401 se a autorização falhar e 503 perante falhas na recuperação. Não configurar o segredo, publicar nem ativar sem autorização. Confirmar a separação da base de produção, o plano Vercel e a capacidade antes de definir a frequência. Exemplo para futura integração em `vercel.json` se a frequência for suportada
+
+```json
+{
+  "crons": [
+    { "path": "/api/cron/inventory/expire", "schedule": "*/5 * * * *" }
+  ]
+}
+```
+
+Não foi criado um agendamento. Monitorizar erros e acumulação de reservas. Consultar a [documentação Vercel Cron](https://vercel.com/docs/schedules/cron-jobs/manage-cron-jobs) antes de ativar.
 
 ### Stripe e encomendas
 
@@ -129,21 +151,25 @@ Regiões conhecidas no código: `GLOBAL`, `EU`, `EEA`, `LATAM`, `NORTH_AMERICA`,
 - Não fazer chamadas a APIs externas que criem anúncios, publiquem ofertas, entreguem chaves ou processem pagamentos reais durante auditorias e testes unitários. Usar mocks/sandbox quando permitido.
 - Não executar migrações destrutivas nem apagar dados existentes.
 - Se não houver testes automatizados para um fluxo crítico, propor/adicionar testes focados antes da ativação em produção.
-- Validar com `npx tsc --noEmit --incremental false`, `npm run lint` e `npm run build`. O build escreve em `.next` e pode precisar de acesso ao Google Fonts. O `package.json` só define `dev`, `build`, `start` e `lint`. Não existe `npm test`. Executar apenas testes compatíveis com o isolamento dos dados e relatar as limitações.
+- Validar com `npx tsc --noEmit --incremental false`, `npm run lint` e `npm run build`. O build escreve em `.next` e pode precisar de acesso ao Google Fonts. Executar também `npm test`, que não contacta o Atlas. Executar apenas testes compatíveis com o isolamento dos dados e relatar as limitações.
 
 ## 7. Estado conhecido e limitações
 
 ### Verificações locais
 
 - Na Etapa 0, TypeScript, ESLint e build passaram. Os testes de configuração com valores sintéticos não abriram ligações. Não foram executados testes com escrita no Atlas, vendas, pagamentos ou callbacks reais.
-- A auditoria exercitou em memória a encriptação, a lógica de acesso administrativo e casos de validação de regiões e callbacks. Não comprovou autenticação real, transações, índices ou concorrência no Atlas.
-- `scripts/testInventory.ts` exige um produto de teste com cinco chaves sintéticas disponíveis e altera o inventário. `scripts/testMongoTransaction.ts` insere um documento. Ambos precisam de configuração de testes dedicada. `scripts/diagnose-eneba.ts` está comentado.
+- A auditoria inicial exercitou em memória a encriptação, o controlo administrativo e a validação de regiões. A autenticação real continua por validar.
+- **Etapa 1 (19/12/2026)**. TypeScript, lint e build passaram. Os 16 testes de `npm test` usam armazenamento em memória e simulações de rotas. Incluem prazos, repetição, conflitos, libertação, erro pós-commit, isolamento por produto, contratos Eneba e proteção do cron.
+- O Atlas de staging não tinha a coleção `inventoryreservations`. Com autorização foi criada apenas essa coleção com os três índices do modelo, além do índice MongoDB `_id`. Confirmou-se o índice único `source + referenceId`. Manter estes índices.
+- Uma execução autorizada de `scripts/testInventory.ts` em staging passou. Foram verificados rollback sem stock, reservas duplicadas concorrentes, cancelamentos repetidos, recuperação simultânea, recusa de entrega tardia, disputa dos dois canais pelo mesmo stock sintético, entrega contra cancelamento e releitura idempotente. A limpeza transacional foi confirmada. Nenhuma chamada à Eneba ou Stripe.
+- O ensaio real não faz parte de `npm test`. Para cada nova execução pedir autorização explícita antes de usar `node --conditions=react-server --env-file=.env scripts/testInventory.ts --approved-staging-write` (Node 26 usado nesta etapa). O script exige o índice único, usa um produto de tipo `InventoryTest` com nome `[TEST]` fora do catálogo público, duas chaves sintéticas e referências exclusivas. Pode aparecer brevemente no painel. Se houver interrupção, verificar o identificador impresso antes de qualquer limpeza e obter autorização. Nunca usar filtros globais ou produtos pré-existentes.
+- `scripts/testMongoTransaction.ts` foi convertido numa sonda opcional de leitura snapshot. `scripts/diagnose-eneba.ts` continua comentado. Faltam testar o futuro agendamento real, o volume de vários lotes, falhas de infraestrutura e as integrações externas.
 
 ### Implementação observada e pendências
 
 - **Autenticação**. Better Auth suporta email e Google no código. As rotas administrativas inspecionadas verificam `getAdminAccess()`. Rever as origens por ambiente. A edição de conta e a recuperação de palavra-passe não estão implementadas. O formulário de contacto está inativo.
 - **Loja**. Catálogo e carrinho existem. O carrinho aceita produtos esgotados e limita a quantidade sem consultar o stock. O catálogo inclui fornecedores, mas as reservas atuais exigem produtos manuais ativos.
-- **Inventário**. Reutilizar `src/lib/inventory/encryption.ts` para AES-256-GCM e deduplicação por HMAC. `src/lib/crypto.ts` usa outro formato. Não misturar nem migrar os formatos automaticamente. A repetição de uma reserva expirada pode devolver `reserved` e a entrega recusa-a. Falta libertação automática. A importação em lote pode ser parcial.
+- **Inventário**. Reutilizar `src/lib/inventory/encryption.ts` para AES-256-GCM e deduplicação por HMAC. `src/lib/crypto.ts` usa outro formato. Não misturar nem migrar os formatos automaticamente. A expiração é transacional. O agendamento de produção ainda não está ativo. A importação em lote pode ser parcial.
 - **Compras**. Checkout e cupões são apenas visuais e estão desativados. O modelo de encomendas exige campos de fornecedor. Não há integração Stripe, encomendas reais nem entrega pós-pagamento. O histórico usa `src/mocks/mockOrders.ts` com exemplos em reais e My Games mostra um estado vazio.
 - **Eneba**. Pesquisa automática, seleção, revalidação e início de anúncio desativado estão no código. Falta consultar `A_action`, recuperar operações ambíguas e sincronizar stock. O formulário ainda pode enviar um ID vazio em vez de `null`. A reposição não devolve os campos esperados para sincronização. A correspondência de várias regiões pode ser permissiva.
 - **Declared Stock**. O callback aceita apenas um anúncio em RESERVE e usa sete dias provisórios. O registo efetivo, os reenvios, a reconciliação de CANCEL e a entrega real continuam por validar.
@@ -184,4 +210,4 @@ Regiões conhecidas no código: `GLOBAL`, `EU`, `EEA`, `LATAM`, `NORTH_AMERICA`,
 
 ## 9. Próxima etapa
 
-Desenvolver incrementalmente sobre a arquitetura existente. Começar pelo ciclo de expiração em `src/lib/inventory/reservations.ts`. Verificar repetição, libertação, disputa pela última unidade, entrega concorrente e falhas numa base de testes dedicada. Definir o tratamento de pagamentos tardios antes de ligar a Stripe. Preservar a intenção de lançar a loja direta antes da Eneba, se necessário.
+Desenvolver incrementalmente sobre a arquitetura existente. Adaptar as encomendas ao stock próprio, definir o prazo de Checkout e a política de reconciliação de pagamentos tardios. Ligar a Stripe sem duplicar o inventário e validar pagamentos e entregas concorrentes antes de ativar vendas.

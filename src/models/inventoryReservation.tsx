@@ -57,6 +57,12 @@ const inventoryReservationSchema = new Schema(
       type: Date,
       default: null,
     },
+
+    // Opcional para manter a compatibilidade com libertações anteriores.
+    releaseReason: {
+      type: String,
+      enum: ["expired", "cancelled"],
+    },
   },
   {
     timestamps: true,

@@ -28,7 +28,7 @@ if (
 
 if (
   process.env.VERCEL_ENV === "production" &&
-  ["neonkeys-staging", "neonkeys-test"].includes(db.databaseName)
+  db.databaseName === "neonkeys-staging"
 ) {
   throw new Error("Production requires a separate database");
 }

@@ -1,39 +1,24 @@
-import mongoose from "mongoose";
-import { getTestDatabaseUri } from "./testDatabase.mjs";
+import { MongoClient, ObjectId } from "mongodb";
+import { getStagingUri } from "./testDatabase.mjs";
 
+// Sonda opcional só de leitura. Não cria coleções nem documentos de teste.
 async function main() {
-  await mongoose.connect(getTestDatabaseUri());
-
-  const session = await mongoose.startSession();
-
+  const client = new MongoClient(getStagingUri());
   try {
-    await session.withTransaction(async () => {
-      const result = await mongoose.connection.db!.admin().command({
-        ping: 1,
-      });
-
-      console.log("MongoDB conectado:", result.ok);
-
-      // Operação de escrita dentro da transação
-      await mongoose.connection
-        .collection("transaction_tests")
-        .insertOne(
-          {
-            testedAt: new Date(),
-            status: "success",
-          },
-          { session },
+    await client.withSession((session) =>
+      session.withTransaction(async () => {
+        await client.db().collection("products").findOne(
+          { _id: new ObjectId() }, { projection: { _id: 1 }, session },
         );
-    });
-
-    console.log("✅ Transação concluída com sucesso!");
+      }, { readConcern: { level: "snapshot" } }),
+    );
+    console.log("Staging snapshot read succeeded.");
   } finally {
-    await session.endSession();
-    await mongoose.disconnect();
+    await client.close();
   }
 }
 
 main().catch(() => {
-  console.error("Transaction test failed. Check MONGODB_TEST_URI and transaction support.");
+  console.error("Staging snapshot read failed.");
   process.exitCode = 1;
 });
