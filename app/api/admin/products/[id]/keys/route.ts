@@ -83,13 +83,13 @@ export async function POST(
       message: `${added} chave(s) adicionada(s) com sucesso`,
     });
   } catch (error) {
-    console.error("Error adding product keys:", error);
+    console.error("Error adding product keys");
 
     return NextResponse.json(
       {
         error:
-          error instanceof Error
-            ? error.message
+          error instanceof Error && error.message === "This key is already registered"
+            ? "This key is already registered"
             : "Erro ao adicionar chaves",
         added,
       },

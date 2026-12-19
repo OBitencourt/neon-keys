@@ -8,10 +8,7 @@ import { ProductModel } from "@/src/models/product";
 import { ProductKeyModel } from "@/src/models/productKey";
 
 import { createProductSchema } from "@/src/schemas/adminProducts";
-import {
-  regionLabel,
-  storedAllowedCountries,
-} from "@/src/config/regions";
+import { regionLabel, storedAllowedCountries } from "@/src/config/regions";
 
 import { getKeyFingerprint } from "@/src/lib/inventory/encryption";
 import { addKey } from "@/src/lib/inventory/addKey";
@@ -29,10 +26,7 @@ export async function POST(request: NextRequest) {
   const { isAdmin } = await getAdminAccess();
 
   if (!isAdmin) {
-    return NextResponse.json(
-      { error: "Forbidden" },
-      { status: 403 },
-    );
+    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
   const body = await request.json().catch(() => null);
@@ -49,7 +43,7 @@ export async function POST(request: NextRequest) {
   }
 
   const data = parsed.data;
-  const region = regionLabel(data)
+  const region = regionLabel(data);
 
   await connectDB();
 
@@ -70,9 +64,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const baseSlug = slugify(
-      `${data.name}-${data.platform}-${region}`,
-    );
+    const baseSlug = slugify(`${data.name}-${data.platform}-${region}`);
 
     const product = await ProductModel.create({
       name: data.name,
@@ -103,8 +95,12 @@ export async function POST(request: NextRequest) {
       status: "inactive",
 
       eneba: {
-        syncEnabled: false,
-        status: "unpublished",
+        productId: data.eneba?.syncEnabled ? data.eneba.productId : null,
+
+        syncEnabled: data.eneba?.syncEnabled ?? false,
+
+        // Ainda não significa que o anúncio foi criado.
+        status: data.eneba?.syncEnabled ? "pending" : "unpublished",
       },
     });
 
@@ -133,6 +129,11 @@ export async function POST(request: NextRequest) {
           id: product._id.toString(),
           keysSaved,
           status: keysSaved > 0 ? "active" : "inactive",
+          eneba: {
+            syncEnabled: product.eneba.syncEnabled,
+            productId: product.eneba.productId,
+            status: product.eneba.status,
+          },
         },
         { status: 201 },
       );

@@ -1,8 +1,6 @@
 "use client";
 
-import { useState } from "react";
 import Image from "next/image";
-import Link from "next/link";
 
 interface ProfileContentProps {
   initialName: string;
@@ -17,28 +15,6 @@ export default function ProfileContent({
   initialImage,
   memberSince,
 }: ProfileContentProps) {
-  const [name, setName] = useState(initialName);
-  const [email, setEmail] = useState(initialEmail);
-  const [dateOfBirth, setDateOfBirth] = useState("");
-
-  const [currentPassword, setCurrentPassword] = useState("");
-  const [newPassword, setNewPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
-
-  function handleSaveChanges() {
-    // FUTURO: authClient.updateUser({ name }) do Better Auth
-    console.log({ name, email, dateOfBirth });
-  }
-
-  function handleUpdatePassword() {
-    // FUTURO: authClient.changePassword({ currentPassword, newPassword })
-    if (newPassword !== confirmPassword) {
-      console.log("Passwords do not match");
-      return;
-    }
-    console.log({ currentPassword, newPassword });
-  }
-
   return (
     <div>
       <header className="mb-6">
@@ -47,7 +23,7 @@ export default function ProfileContent({
         </h1>
 
         <p className="mt-1 text-sm text-neon-gray lg:text-base">
-          manage your personal information and account preferences.
+          Profile editing and password changes are currently unavailable.
         </p>
       </header>
 
@@ -84,7 +60,8 @@ export default function ProfileContent({
 
           <button
             type="button"
-            className="flex items-center justify-center gap-3 rounded-lg bg-neon-gradient p-[1.5px]"
+            disabled
+            className="flex items-center justify-center gap-3 rounded-lg disabled:opacity-50 bg-neon-gradient p-[1.5px]"
           >
             <span className="flex w-full items-center justify-center gap-3 rounded-lg bg-black px-5 py-2.5 text-sm font-bold text-neon-white opacity-100 transition hover:opacity-30 lg:px-6 lg:py-3 lg:text-base">
               <Image src="/pink-camera.svg" alt="" width={21} height={21} />
@@ -102,32 +79,16 @@ export default function ProfileContent({
             </h2>
 
             <div className="mt-5 flex flex-col gap-4">
-              <ProfileInput label="Name" value={name} onChange={setName} />
-
-              <ProfileInput
-                label="Email address"
-                value={email}
-                onChange={setEmail}
-                disabled
-              />
-
-              <ProfileInput
-                label="Date of birth"
-                type="date"
-                value={dateOfBirth}
-                onChange={setDateOfBirth}
-              />
+              <ProfileInput label="Name" value={initialName} />
+              <ProfileInput label="Email address" value={initialEmail} />
+              <ProfileInput label="Date of birth" type="date" />
             </div>
 
             <div className="mb-10 mt-5 grid grid-cols-2 gap-4">
               <button
                 type="button"
-                onClick={() => {
-                  setName(initialName);
-                  setEmail(initialEmail);
-                  setDateOfBirth("");
-                }}
-                className="rounded-lg bg-neon-gradient p-[1.5px]"
+                disabled
+                className="disabled:opacity-50 disabled:cursor-not-allowed rounded-lg bg-neon-gradient p-[1.5px]"
               >
                 <span className="flex w-full items-center justify-center rounded-lg bg-black px-4 py-2.5 text-sm font-medium text-neon-white transition-colors hover:bg-neon-white/5">
                   CANCEL
@@ -135,8 +96,8 @@ export default function ProfileContent({
               </button>
               <button
                 type="button"
-                onClick={handleSaveChanges}
-                className="rounded-lg bg-neon-gradient px-4 py-2.5 text-sm font-bold text-neon-white transition-opacity hover:opacity-90"
+                disabled
+                className="disabled:opacity-50 disabled:cursor-not-allowed rounded-lg bg-neon-gradient px-4 py-2.5 text-sm font-bold text-neon-white transition-opacity hover:opacity-90"
               >
                 SAVE CHANGES
               </button>
@@ -151,44 +112,22 @@ export default function ProfileContent({
             </h2>
 
             <div className="mt-5 flex flex-col gap-4">
-              <ProfileInput
-                label="Current password"
-                type="password"
-                value={currentPassword}
-                onChange={setCurrentPassword}
-              />
-              <ProfileInput
-                label="New Password"
-                type="password"
-                value={newPassword}
-                onChange={setNewPassword}
-              />
-              <ProfileInput
-                label="Confirm password"
-                type="password"
-                value={confirmPassword}
-                onChange={setConfirmPassword}
-              />
+              <ProfileInput label="Current password" type="password" />
+              <ProfileInput label="New Password" type="password" />
+              <ProfileInput label="Confirm password" type="password" />
             </div>
 
             <div className="flex justify-center">
               <button
                 type="button"
-                onClick={handleUpdatePassword}
-                className="mb-4 mt-5 rounded-lg bg-neon-gradient p-[1.5px]"
+                disabled
+                className="disabled:opacity-50 disabled:cursor-not-allowed mb-4 mt-5 rounded-lg bg-neon-gradient p-[1.5px]"
               >
                 <span className="flex items-center justify-center gap-2 rounded-lg bg-black px-5 py-2.5 text-sm font-semibold text-neon-white transition-colors hover:bg-neon-white/5">
                   UPDATE PASSWORD
                 </span>
               </button>
             </div>
-
-            <Link
-              href="/forgot-password"
-              className="mt-2 block text-center text-xs text-neon-pink underline transition-colors hover:text-neon-white"
-            >
-              forget your password?
-            </Link>
           </div>
         </section>
       </div>
@@ -198,16 +137,12 @@ export default function ProfileContent({
 
 function ProfileInput({
   label,
-  value,
-  onChange,
+  value = "",
   type = "text",
-  disabled = false,
 }: {
   label: string;
-  value: string;
-  onChange: (value: string) => void;
+  value?: string;
   type?: string;
-  disabled?: boolean;
 }) {
   return (
     <label className="flex flex-col gap-2">
@@ -216,11 +151,8 @@ function ProfileInput({
       <input
         type={type}
         value={value}
-        disabled={disabled}
-        onChange={(event) => onChange(event.target.value)}
-        className={`w-full rounded-md border border-neon-gray bg-black px-3 py-2.5 text-sm text-neon-white outline-none transition-colors ${
-          disabled ? "cursor-not-allowed opacity-50" : "focus:border-neon-pink"
-        }`}
+        disabled
+        className="w-full cursor-not-allowed rounded-md border border-neon-gray bg-black px-3 py-2.5 text-sm text-neon-white opacity-50"
       />
     </label>
   );

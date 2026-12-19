@@ -66,6 +66,11 @@ const productBase = z.object({
     ),
 });
 
+const enebaSettingsSchema = z.object({
+  syncEnabled: z.boolean(),
+  productId: z.string().uuid().nullable(),
+});
+
 function checkRegion(
   data: {
     regionPreset: (typeof REGION_KEYS)[number];
@@ -81,7 +86,11 @@ function checkRegion(
   }
 }
 
-export const createProductSchema = productBase.superRefine(checkRegion);
+export const createProductSchema = productBase
+  .extend({
+    eneba: enebaSettingsSchema.optional(),
+  })
+  .superRefine(checkRegion);
 
 export const updateProductSchema = productBase
   .omit({ keys: true })

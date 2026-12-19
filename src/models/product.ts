@@ -19,7 +19,7 @@ const productSchema = new Schema(
       type: [String],
       default: [],
     },
-    
+
     platform: { type: String, required: true },
     genre: {
       type: String,
@@ -80,6 +80,11 @@ const productSchema = new Schema(
         default: null,
       },
 
+      actionId: {
+        type: String,
+        default: null,
+      },
+
       syncEnabled: {
         type: Boolean,
         default: false,
@@ -87,7 +92,14 @@ const productSchema = new Schema(
 
       status: {
         type: String,
-        enum: ["unpublished", "pending", "published", "failed"],
+        enum: [
+          "unpublished",
+          "pending",
+          "creating",
+          "published",
+          "failed",
+          "needs_review",
+        ],
         default: "unpublished",
       },
 

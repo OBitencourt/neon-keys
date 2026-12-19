@@ -4,7 +4,7 @@ import Image from "next/image";
 import Link from "next/link";
 import useEmblaCarousel from "embla-carousel-react";
 import Autoplay from "embla-carousel-autoplay";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import type { Product } from "../../types/product";
 import { formatPrice, getDiscountPercent } from "../../utils/priceFunctions";
 import { getProductUrl } from "../../utils/slug";
@@ -19,8 +19,7 @@ export default function HeroSection({ products }: { products: Product[] }) {
     [products],
   );
 
-  // useRef para o plugin não ser recriado a cada render
-  const autoplay = useRef(
+  const [autoplay] = useState(() =>
     Autoplay({
       delay: 3500,
       stopOnInteraction: false, // continua depois de arrastar / clicar nas setas
@@ -30,26 +29,23 @@ export default function HeroSection({ products }: { products: Product[] }) {
 
   const [emblaRef, emblaApi] = useEmblaCarousel(
     { loop: true, align: "center" },
-    [autoplay.current],
+    [autoplay],
   );
 
-  const [selectedIndex, setSelectedIndex] = useState(0);
-
-  const onSelect = useCallback(() => {
-    if (!emblaApi) return;
-    setSelectedIndex(emblaApi.selectedScrollSnap());
+  const subscribe = useCallback((notify: () => void) => {
+    emblaApi?.on("select", notify);
+    emblaApi?.on("reInit", notify);
+    return () => {
+      emblaApi?.off("select", notify);
+      emblaApi?.off("reInit", notify);
+    };
   }, [emblaApi]);
 
-  useEffect(() => {
-    if (!emblaApi) return;
-    onSelect();
-    emblaApi.on("select", onSelect);
-    emblaApi.on("reInit", onSelect);
-    return () => {
-      emblaApi.off("select", onSelect);
-      emblaApi.off("reInit", onSelect);
-    };
-  }, [emblaApi, onSelect]);
+  const selectedIndex = useSyncExternalStore(
+    subscribe,
+    () => emblaApi?.selectedScrollSnap() ?? 0,
+    () => 0,
+  );
 
   if (heroProducts.length === 0) {
     return null;
@@ -116,7 +112,6 @@ function HeroSlide({
 }) {
   const {
     name,
-    image,
     price,
     originalPrice,
     description,

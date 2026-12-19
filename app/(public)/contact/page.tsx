@@ -44,12 +44,6 @@ export default function ContactPage() {
     setForm((prev) => ({ ...prev, [field]: value }));
   }
 
-  function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    // TODO: enviar o formulário pra sua API / serviço de e-mail
-    console.log(form);
-  }
-
   return (
     <div className="bg-black min-h-screen px-8 py-14">
       {/* Cabeçalho */}
@@ -102,7 +96,8 @@ export default function ContactPage() {
           <div className="rounded-3xl bg-black p-8">
             <h2 className="text-neon-white text-4xl font-bold mb-6">Send us a message</h2>
 
-            <form onSubmit={handleSubmit} className="flex flex-col gap-5">
+            <fieldset disabled className="flex min-w-0 flex-col gap-5">
+              <p className="text-sm text-neon-gray">This form is unavailable. Please use the email link above.</p>
               <div>
                 <label className="text-neon-white text-sm font-medium block mb-2">Your name</label>
                 <input
@@ -155,13 +150,13 @@ export default function ContactPage() {
               </div>
 
               <button
-                type="submit"
-                className="flex items-center justify-center gap-3 bg-neon-gradient text-neon-white font-bold text-md tracking-wide rounded-xl py-3.5 hover:opacity-90 transition-opacity"
+                type="button"
+                className="flex items-center justify-center gap-3 disabled:opacity-50 disabled:cursor-not-allowed bg-neon-gradient text-neon-white font-bold text-md tracking-wide rounded-xl py-3.5 hover:opacity-90 transition-opacity"
               >
                 <Image src="/white-send.svg" alt="Enviar" width={20} height={20} />
                 SEND MESSAGE
               </button>
-            </form>
+            </fieldset>
           </div>
         </div>
         <div>

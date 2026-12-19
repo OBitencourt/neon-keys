@@ -219,14 +219,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Nunca registrar chaves descriptografadas.
-    console.error("Eneba callback failed", {
-      action: body.action,
-      orderId: body.orderId,
-      error:
-        error instanceof Error
-          ? error.message
-          : "Unknown error",
-    });
+    console.error("Eneba callback failed", { action: body.action });
 
     return NextResponse.json(
       { error: "Callback processing failed" },

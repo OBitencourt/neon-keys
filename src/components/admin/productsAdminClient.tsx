@@ -101,6 +101,12 @@ export default function ProductsAdminClient({ products }: Props) {
   const [enebaError, setEnebaError] = useState("");
   const [selectedEnebaId, setSelectedEnebaId] = useState("");
 
+  const [pendingRegionReviewId, setPendingRegionReviewId] = useState<
+    string | null
+  >(null);
+
+  const [reviewLoading, setReviewLoading] = useState(false);
+
   const totalStock = products.reduce((sum, product) => sum + product.stock, 0);
 
   const activeProducts = products.filter(
@@ -118,15 +124,15 @@ export default function ProductsAdminClient({ products }: Props) {
     : (products[0]?.id ?? "");
 
   function updateForm(field: keyof typeof emptyForm, value: string) {
+    if (field === "name" || field === "platform") {
+      setSelectedEnebaId("");
+    }
+
     setForm((prev) => ({
       ...prev,
       [field]: value,
     }));
   }
-
-  useEffect(() => {
-    setSelectedEnebaId("");
-  }, [form.name, form.platform, region]);
 
   useEffect(() => {
     if (!enebaEnabled || form.name.trim().length < 2) {
@@ -177,6 +183,7 @@ export default function ProductsAdminClient({ products }: Props) {
   async function handleCreate(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
 
+    setPendingRegionReviewId(null);
     setLoading(true);
     setMessage("");
     setError(false);
@@ -200,6 +207,11 @@ export default function ProductsAdminClient({ products }: Props) {
 
       steamAppId: form.steamAppId ? Number(form.steamAppId) : null,
 
+      eneba: {
+        syncEnabled: enebaEnabled,
+        productId: enebaEnabled ? selectedEnebaId : null,
+      },
+
       keys: lines(form.keys),
     };
 
@@ -218,11 +230,51 @@ export default function ProductsAdminClient({ products }: Props) {
         throw new Error(result.error ?? "Erro ao cadastrar produto");
       }
 
+      let enebaFeedback = "";
+
+      if (result.eneba?.syncEnabled) {
+        try {
+          const syncResponse = await fetch(
+            `/api/admin/products/${result.id}/eneba/sync`,
+            {
+              method: "POST",
+            },
+          );
+
+          if (!syncResponse.ok) {
+            enebaFeedback = " Eneba: synchronization pending.";
+          } else {
+            const sync = await syncResponse.json();
+
+            if (sync.status === "creating") {
+              enebaFeedback = " Eneba: auction creation started.";
+            } else if (
+              sync.status === "pending" &&
+              sync.reason === "Region confirmation required"
+            ) {
+              // ESSENCIAL: ativa o botão de confirmação
+              setPendingRegionReviewId(result.id);
+
+              enebaFeedback = " Eneba: region confirmation required.";
+            } else if (sync.status === "pending") {
+              enebaFeedback = ` Eneba: ${sync.reason ?? "pending review"}.`;
+            } else if (sync.status === "needs_review") {
+              enebaFeedback = " Eneba: operation requires verification.";
+            }
+          }
+        } catch {
+          enebaFeedback = " Eneba: synchronization pending.";
+        }
+      }
+
       setMessage(
-        `Produto cadastrado! ${result.keysSaved} chave(s) adicionada(s).`,
+        `Produto cadastrado! ${result.keysSaved} chave(s) adicionada(s).${enebaFeedback}`,
       );
 
       setForm(emptyForm);
+      setEnebaProducts([]);
+      setSelectedEnebaId("");
+      setEnebaError("");
       setRegion(emptyRegion);
       router.refresh();
     } catch (err) {
@@ -232,6 +284,84 @@ export default function ProductsAdminClient({ products }: Props) {
 
       // Atualiza também em caso de cadastro parcial.
       router.refresh();
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleConfirmEnebaRegion() {
+    if (!pendingRegionReviewId) return;
+
+    setReviewLoading(true);
+    setError(false);
+
+    try {
+      const response = await fetch(
+        `/api/admin/products/${pendingRegionReviewId}/eneba/sync`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            confirmRegion: true,
+          }),
+        },
+      );
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(result.error ?? "Failed to confirm region");
+      }
+
+      setMessage(`Eneba: ${result.reason ?? result.status}.`);
+      setPendingRegionReviewId(null);
+      router.refresh();
+    } catch (err) {
+      setError(true);
+      setMessage(err instanceof Error ? err.message : "Failed to confirm region");
+    } finally {
+      setReviewLoading(false);
+    }
+  }
+
+  async function handleSyncExistingProduct(productId: string) {
+    setLoading(true);
+    setError(false);
+    setMessage("");
+
+    try {
+      const response = await fetch(
+        `/api/admin/products/${productId}/eneba/sync`,
+        {
+          method: "POST",
+        },
+      );
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(result.error ?? "Failed to synchronize product");
+      }
+
+      if (
+        result.status === "pending" &&
+        result.reason === "Region confirmation required"
+      ) {
+        setPendingRegionReviewId(productId);
+        setMessage("Eneba: region confirmation required.");
+      } else if (result.status === "creating") {
+        setPendingRegionReviewId(null);
+        setMessage("Eneba: auction creation started.");
+      } else {
+        setMessage(`Eneba: ${result.reason ?? result.status}.`);
+      }
+
+      router.refresh();
+    } catch (err) {
+      setError(true);
+      setMessage(err instanceof Error ? err.message : "Unexpected error");
     } finally {
       setLoading(false);
     }
@@ -266,9 +396,46 @@ export default function ProductsAdminClient({ products }: Props) {
         throw new Error(result.error ?? "Erro ao adicionar chaves");
       }
 
-      setMessage(`${result.added} chave(s) adicionada(s) ao estoque!`);
+      let enebaFeedback = "";
+
+      if (result.eneba?.syncEnabled) {
+        try {
+          const syncResponse = await fetch(
+            `/api/admin/products/${result.id}/eneba/sync`,
+            {
+              method: "POST",
+            },
+          );
+
+          if (!syncResponse.ok) {
+            enebaFeedback = " Eneba: synchronization pending.";
+          } else {
+            const sync = await syncResponse.json();
+            if (sync.status === "creating") {
+              enebaFeedback = " Eneba: auction creation started.";
+            } else if (
+              sync.status === "pending" &&
+              sync.reason === "Region confirmation required"
+            ) {
+              setPendingRegionReviewId(result.id);
+
+              enebaFeedback = " Eneba: region confirmation required.";
+            } else if (sync.status === "pending") {
+              enebaFeedback = ` Eneba: ${sync.reason ?? "pending review"}.`;
+            } else if (sync.status === "needs_review") {
+              enebaFeedback = " Eneba: operation requires verification.";
+            }
+          }
+        } catch {
+          enebaFeedback = " Eneba: synchronization pending.";
+        }
+      }
+
+      setMessage(`${result.added} chave(s) adicionada(s) ao estoque!${enebaFeedback}`);
 
       setRestockKeys("");
+
+      // Atualizar os produtos do painel
       router.refresh();
     } catch (err) {
       setError(true);
@@ -599,7 +766,10 @@ export default function ProductsAdminClient({ products }: Props) {
 
                     <RegionFields
                       value={region}
-                      onChange={setRegion}
+                      onChange={(value) => {
+                        setRegion(value);
+                        setSelectedEnebaId("");
+                      }}
                       inputClass={inputClass}
                       labelClass={labelClass}
                     />
@@ -667,6 +837,10 @@ export default function ProductsAdminClient({ products }: Props) {
                             product.drm?.slug ?? null,
                           );
 
+                          const productTypeMatches =
+                            normalizeValue(product.type?.value ?? "") ===
+                            "game";
+
                           const productRegions = product.regions.map(
                             (item) => item.code,
                           );
@@ -681,11 +855,13 @@ export default function ProductsAdminClient({ products }: Props) {
                           const selectable =
                             nameMatches &&
                             platformMatches &&
+                            productTypeMatches &&
                             regionStatus !== "mismatch";
 
                           const compatible =
                             nameMatches &&
                             platformMatches &&
+                            productTypeMatches &&
                             regionStatus === "match";
 
                           return (
@@ -727,6 +903,19 @@ export default function ProductsAdminClient({ products }: Props) {
                                   >
                                     Platform:{" "}
                                     {platformMatches ? "Match" : "Mismatch"}
+                                  </p>
+
+                                  <p
+                                    className={
+                                      productTypeMatches
+                                        ? "text-neon-green"
+                                        : "text-red-400"
+                                    }
+                                  >
+                                    Product type:{" "}
+                                    {productTypeMatches
+                                      ? "Match"
+                                      : `Mismatch (${product.type?.value ?? "Unknown"})`}
                                   </p>
 
                                   <p
@@ -874,6 +1063,33 @@ export default function ProductsAdminClient({ products }: Props) {
                   {message}
                 </div>
               )}
+
+              {/* Eneba Region Confirmation */}
+              {mode === "create" && pendingRegionReviewId && (
+                <div className="mt-4 space-y-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
+                  <h3 className="text-sm font-semibold text-amber-400">
+                    Eneba Region Confirmation
+                  </h3>
+
+                  <p className="text-xs leading-relaxed text-neon-gray">
+                    The selected Eneba product has a different regional
+                    classification. Confirm only if you have verified that your
+                    activation keys work in the countries covered by this Eneba
+                    listing.
+                  </p>
+
+                  <button
+                    type="button"
+                    disabled={reviewLoading}
+                    onClick={handleConfirmEnebaRegion}
+                    className="w-full rounded-xl border border-neon-pink/40 bg-neon-pink/10 px-4 py-3 text-sm font-semibold text-white transition hover:bg-neon-pink/20 disabled:opacity-50"
+                  >
+                    {reviewLoading
+                      ? "Creating Sandbox Auction..."
+                      : "Confirm Compatibility & Create Test Auction"}
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 
@@ -962,6 +1178,15 @@ export default function ProductsAdminClient({ products }: Props) {
                         >
                           {product.stock} available
                         </span>
+
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => handleSyncExistingProduct(product.id)}
+                          className="text-xs font-semibold text-amber-400 hover:underline disabled:opacity-50"
+                        >
+                          Sync Eneba
+                        </button>
 
                         <div className="flex items-center gap-3">
                           <Link

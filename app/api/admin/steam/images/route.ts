@@ -167,8 +167,8 @@ export async function GET(request: NextRequest) {
       heroes,
       screenshots,
     });
-  } catch (error) {
-    console.error("Steam image lookup failed:", error);
+  } catch {
+    console.error("Steam image lookup failed");
 
     return NextResponse.json(
       { error: "Could not fetch Steam images" },

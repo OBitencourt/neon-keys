@@ -15,13 +15,5 @@ export async function getAdminAccess() {
 
   const isAdmin = !!session && adminIds.includes(session.user.id);
 
-  console.log("[ADMIN DEBUG]", {
-    hasSession: !!session,
-    sessionUserId: session?.user.id ?? null,
-    adminIdsConfigured: adminIds.length,
-    userIdMatches: session ? adminIds.includes(session.user.id) : false,
-    isAdmin,
-  });
-
   return { session, isAdmin };
 }

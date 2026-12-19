@@ -62,7 +62,7 @@ export default function ShopBanner() {
             </div>
             <div>
               <p className="text-neon-white text-sm sm:text-base md:text-lg font-regular">24/7 Support</p>
-              <p className="text-neon-gray text-xs sm:text-sm md:text-md">We're here to help.</p>
+              <p className="text-neon-gray text-xs sm:text-sm md:text-md">We&apos;re here to help.</p>
             </div>
           </div>
         </div>

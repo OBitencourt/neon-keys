@@ -91,16 +91,13 @@ export async function GET() {
         },
       },
     });
-  } catch (error) {
-    console.error("Eneba diagnostic failed:", error);
+  } catch {
+    console.error("Eneba diagnostic failed");
 
     return NextResponse.json(
       {
         success: false,
-        error:
-          error instanceof Error
-            ? error.message
-            : "Unexpected error",
+        error: "Eneba diagnostic failed",
       },
       { status: 502 },
     );

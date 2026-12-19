@@ -17,7 +17,7 @@ export default function MyGamesPage() {
         </h1>
 
         <p className="mt-1 text-sm text-neon-gray lg:text-base">
-          Here you can find all the games you have purchased
+          Your game library is currently unavailable.
         </p>
       </header>
 
@@ -35,7 +35,7 @@ function EmptyGames() {
     <div className="rounded-xl bg-neon-gradient p-[1.5px]">
       <div className="flex flex-col items-center justify-center rounded-xl bg-black px-6 py-16 text-center">
         <h2 className="text-xl font-bold text-neon-white">
-          You haven't purchased any games yet
+          Library preview
         </h2>
 
         <p className="mt-2 text-sm text-neon-gray">

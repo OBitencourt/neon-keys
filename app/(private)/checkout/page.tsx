@@ -16,21 +16,6 @@ type BillingInformation = {
   city: string;
 };
 
-type CheckoutCustomer = {
-  email: string;
-  billing: BillingInformation;
-};
-
-type CheckoutRequest = {
-  items: {
-    productId: string;
-    quantity: number;
-  }[];
-  customer: CheckoutCustomer;
-  paymentMethod: PaymentMethod;
-  couponCode?: string;
-};
-
 const paymentMethods = [
   {
     id: "card" as const,
@@ -68,11 +53,6 @@ export default function CheckoutPage() {
   const [paymentMethod, setPaymentMethod] =
     useState<PaymentMethod>("card");
 
-  const [couponCode, setCouponCode] = useState("");
-  const [appliedCoupon, setAppliedCoupon] = useState("");
-
-  const [isProcessing, setIsProcessing] = useState(false);
-
   /*
    * Esses valores são utilizados apenas para exibição.
    *
@@ -106,51 +86,6 @@ export default function CheckoutPage() {
       ...prev,
       [field]: value,
     }));
-  }
-
-  function handleApplyCoupon() {
-    if (!couponCode.trim()) return;
-
-    /*
-     * Futuramente:
-     *
-     * POST /api/checkout/coupon
-     *
-     * O backend deverá validar o cupom.
-     */
-    setAppliedCoupon(couponCode.trim());
-  }
-
-  async function handleCompletePurchase() {
-    if (isProcessing) return;
-
-    setIsProcessing(true);
-
-    const checkoutData: CheckoutRequest = {
-      items: items.map(({ product, quantity }) => ({
-        productId: product.id,
-        quantity,
-      })),
-
-      customer: {
-        email,
-        billing,
-      },
-
-      paymentMethod,
-
-      ...(appliedCoupon
-        ? {
-            couponCode: appliedCoupon,
-          }
-        : {}),
-    };
-
-    console.log("Checkout data:", checkoutData);
-
-    setTimeout(() => {
-      setIsProcessing(false);
-    }, 1000);
   }
 
   if (hydrated && items.length === 0) {
@@ -205,12 +140,12 @@ export default function CheckoutPage() {
         </h1>
 
         <p className="mt-1 text-sm text-neon-gray">
-          You're almost done! Please fill in your details and complete your purchase.
+          Checkout preview only. Orders, payments and coupons are currently unavailable.
         </p>
       </div>
 
       <div className="max-w-380 mx-auto grid grid-cols-1 lg:grid-cols-[1fr_380px] gap-8 items-start">
-        <div className="flex flex-col gap-4">
+        <fieldset disabled className="flex min-w-0 flex-col gap-4">
 
           <div className="bg-neon-gradient rounded-xl p-[1.5px]">
             <div className="rounded-xl bg-black overflow-hidden">
@@ -233,12 +168,6 @@ export default function CheckoutPage() {
                   className="w-full bg-black border border-neon-gray rounded-lg px-3 py-2.5 text-sm text-neon-white placeholder:text-neon-gray outline-none focus:border-neon-pink transition-colors"
                 />
 
-                <p className="mt-1.5 text-[10px] text-neon-gray">
-                  Your key will be delivered to this{" "}
-                  <span className="text-neon-pink">
-                    email address account.
-                  </span>
-                </p>
               </section>
 
               <div className="h-px bg-neon-gradient" />
@@ -400,22 +329,6 @@ export default function CheckoutPage() {
                 })}
               </div>
 
-              {paymentMethod === "card" && (
-                <div className="mt-3">
-                  {/*
-                    FUTURE STRIPE ELEMENT:
-
-                    <PaymentElement />
-
-                    Não criaremos inputs manuais para número,
-                    validade ou CVV.
-
-                    O Stripe Elements será responsável por
-                    esses dados.
-                  */}
-                </div>
-              )}
-
               {/* Terms */}
               <label className="flex items-start gap-2 mt-3 cursor-pointer">
                 <input
@@ -443,25 +356,14 @@ export default function CheckoutPage() {
 
               <button
                 type="button"
-                disabled={isProcessing || items.length === 0}
-                onClick={handleCompletePurchase}
+                disabled
                 className="w-full mt-4 bg-neon-gradient text-neon-white font-medium text-sm tracking-wide rounded-md py-3 flex items-center justify-center gap-2 hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-opacity"
               >
-                <span>
-                  {isProcessing
-                    ? "PROCESSING..."
-                    : "COMPLETE PURCHASE"}
-                </span>
-
-                {!isProcessing && (
-                  <span className="text-base">
-                    ♙
-                  </span>
-                )}
+                COMPLETE PURCHASE
               </button>
             </div>
           </div>
-        </div>
+        </fieldset>
 
         <aside className="bg-neon-gradient rounded-xl p-[1.5px]">
           <div className="rounded-xl bg-black p-5">
@@ -513,30 +415,21 @@ export default function CheckoutPage() {
               <div className="flex gap-2">
                 <input
                   type="text"
-                  value={couponCode}
-                  onChange={(e) =>
-                    setCouponCode(e.target.value)
-                  }
+                  disabled
                   placeholder="Enter a Coupon code..."
                   className="min-w-0 flex-1 bg-black border border-neon-gray rounded-lg px-3 py-2 text-sm text-neon-white placeholder:text-neon-gray outline-none focus:border-neon-pink transition-colors"
                 />
 
                 <button
                   type="button"
-                  onClick={handleApplyCoupon}
-                  className="bg-neon-gradient py-0.5 px-1 rounded-md shrink-0"
+                  disabled
+                  className="bg-neon-gradient py-0.5 px-1 rounded-md shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <span className="block bg-black text-neon-white text-xs font-semibold rounded-sm px-4 py-2 hover:bg-neon-white/5 transition-colors">
                     APPLY
                   </span>
                 </button>
               </div>
-
-              {appliedCoupon && (
-                <p className="text-[10px] text-neon-green mt-2">
-                  Coupon applied: {appliedCoupon}
-                </p>
-              )}
             </div>
 
             {/* Prices */}

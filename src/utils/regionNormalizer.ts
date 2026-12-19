@@ -1,13 +1,6 @@
+import type { RegionInput, RegionKey } from "@/src/config/regions";
 
-import type {
-  RegionInput,
-  RegionKey,
-} from "@/src/config/regions";
-
-export type MatchStatus =
-  | "match"
-  | "review"
-  | "mismatch";
+export type MatchStatus = "match" | "review" | "mismatch";
 
 export function normalizeValue(value: string): string {
   return value
@@ -25,17 +18,12 @@ export function getPlatformMatch(
 ): boolean {
   if (!enebaDrm) return false;
 
-  return (
-    normalizeValue(neonPlatform) ===
-    normalizeValue(enebaDrm)
-  );
+  return normalizeValue(neonPlatform) === normalizeValue(enebaDrm);
 }
 
 // Códigos que consideramos equivalentes
 // nominalmente, sem alterações manuais de países.
-const REGION_ALIASES: Partial<
-  Record<RegionKey, readonly string[]>
-> = {
+const REGION_ALIASES: Partial<Record<RegionKey, readonly string[]>> = {
   GLOBAL: ["global", "worldwide"],
   EU: ["eu", "european union"],
   EEA: ["eea", "european economic area"],
@@ -48,9 +36,7 @@ export function getRegionMatch(
   neonRegion: RegionInput,
   enebaRegions: string[],
 ): MatchStatus {
-  const remote = new Set(
-    enebaRegions.map(normalizeValue),
-  );
+  const remote = new Set(enebaRegions.map(normalizeValue));
 
   if (remote.size === 0) {
     return "review";
@@ -70,25 +56,24 @@ export function getRegionMatch(
     return "review";
   }
 
-  const aliases =
-    REGION_ALIASES[neonRegion.regionPreset] ?? [];
+  const aliases = REGION_ALIASES[neonRegion.regionPreset] ?? [];
 
-  if (
-    aliases.some((alias) =>
-      remote.has(normalizeValue(alias)),
-    )
-  ) {
+  if (aliases.some((alias) => remote.has(normalizeValue(alias)))) {
     return "match";
   }
 
   // "Europe" pode incluir países que não pertencem
   // à UE, ao EEE ou aos países nórdicos.
   if (
-    ["EU", "EEA", "NORDICS"].includes(
-      neonRegion.regionPreset,
-    ) &&
+    ["EU", "EEA", "NORDICS"].includes(neonRegion.regionPreset) &&
     remote.has("europe")
   ) {
+    return "review";
+  }
+
+  // Uma chave Global pode cobrir uma região menor,
+  // mas a compatibilidade precisa ser confirmada.
+  if (neonRegion.regionPreset === "GLOBAL") {
     return "review";
   }
 

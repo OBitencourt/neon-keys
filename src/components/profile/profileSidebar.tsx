@@ -27,8 +27,6 @@ export const ProfileSidebar = ({ name, email, image }: ProfileSidebarProps) => {
     });
   }
 
-  console.log(image)
-
   return (
     <aside className="hidden w-71.5 shrink-0 lg:block">
       <div className="rounded-2xl bg-neon-gradient p-[1.5px]">

@@ -1,5 +1,187 @@
-<!-- BEGIN:nextjs-agent-rules -->
-# This is NOT the Next.js you know
+# AGENTS.md — Neon Keys
 
-This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` before writing any code. Heed deprecation notices.
-<!-- END:nextjs-agent-rules -->
+> Guia de trabalho para agentes de programação (incluindo Codex no VS Code).
+> **Revisão de 19/12/2026** · Etapa 0 na branch `testes`. Distinguir resultados locais, inspeção de código e integrações por validar. Confirmar caminhos, implementações, comandos e contratos reais antes de alterar código.
+
+## 1. Objetivo e prioridades
+
+A **Neon Keys** é uma loja de chaves digitais de jogos. O administrador cadastra produtos e chaves próprias; clientes compram na loja, e a **Eneba** pode atuar como outro canal de venda usando o mesmo inventário. A meta é colocar um **MVP seguro em produção antes de janeiro de 2027**, privilegiando fluxos que permitem vender e entregar uma chave sem duplicidade.
+
+Prioridades após a auditoria e a estabilização inicial
+
+1. Corrigir a expiração das reservas e testar concorrência, idempotência e recuperação de falhas numa base isolada.
+2. Implementar encomendas, Stripe Checkout, confirmação, entrega e histórico sobre o inventário existente.
+3. Eneba: confirmar criação de anúncios, callbacks e sincronização de estoque.
+4. Preparação do lançamento: segurança, configuração dos ambientes, observabilidade e testes ponta a ponta.
+5. Melhorias estéticas e funcionalidades não essenciais apenas após estabilização do MVP.
+
+**Estratégia de lançamento:** a venda direta na Neon Keys pode ser lançada antes da integração Eneba, se esta não estiver comprovadamente segura.
+
+## 2. Stack e ambientes
+
+- **Frontend / backend web:** Next.js 16.2.11 App Router, TypeScript estrito, React 19.2.4, TailwindCSS 4, Zustand e Zod. Consultar os guias aplicáveis em `node_modules/next/dist/docs/` antes de alterar código Next.js.
+- **Autenticação:** Better Auth (email/senha e Google OAuth), com adaptador MongoDB.
+- **Persistência:** MongoDB; modelos de negócio com Mongoose.
+- **Pagamento pretendido:** Stripe Checkout alojado pela Stripe e webhooks assinados.
+- **Marketplace externo:** Eneba GraphQL, inicialmente Sandbox; modelo *Declared Stock*.
+- **Desenvolvimento local** e **Vercel Preview** da branch `testes` partilham intencionalmente o Atlas `neonkeys-staging` entre dois membros da equipa. O Docker é histórico e não é necessário. Não executar testes de escrita nesta base partilhada.
+- **Validação da ligação** em `src/lib/mongodb.ts`. A aplicação exige `MONGODB_URI`. Em desenvolvimento e com `VERCEL_ENV=preview` valida o nome da base e o domínio Atlas SRV antes da ligação. O ambiente local foi confirmado por leitura da configuração efetiva, sem ligação. Confirmar na Vercel o âmbito Preview, eventuais substituições da branch e o cluster correto. A validação local não identifica o cluster remoto da equipa.
+- **Testes automatizados com escrita** usam uma base dedicada `neonkeys-test`, com dados sintéticos e credenciais restritas. Os scripts usam `MONGODB_TEST_URI` do processo ou de `.env.test.local` via `scripts/testDatabase.mjs`. Nunca reutilizar os segredos, produtos ou chaves de staging. Executar isoladamente, sem variáveis de deploy e com `NODE_ENV=test`.
+- **Production** deve ter base, origens Better Auth, OAuth e segredos próprios. Com `VERCEL_ENV=production` a aplicação recusa as bases de staging e de testes. Confirmar a branch `master` e a configuração remota antes do lançamento. Nenhuma base de produção foi criada nesta etapa.
+
+Não inferir valores de variáveis, coleções, domínios ou credenciais a partir de exemplos antigos. Nunca colocar segredos no repositório ou nos relatórios.
+
+## 3. Conhecimento da estrutura do projeto
+
+Caminhos confirmados no repositório local
+
+| Caminho | Responsabilidade esperada |
+| --- | --- |
+| `src/lib/auth.ts` | Configuração Better Auth |
+| `src/lib/admin/acess.ts` | `getAdminAccess()` — a grafia `acess` é a que foi partilhada; não renomear sem verificar imports |
+| `src/lib/mongodb.ts` | Ligação à base de dados |
+| `src/models/product.ts` | Produto, regiões e metadados Eneba |
+| `src/models/order.ts` | Modelo de encomendas ainda orientado a fornecedores |
+| `src/components/admin/productsAdminClient.tsx` | Criação, reposição e interação com a Eneba |
+| `app/(private)/checkout/page.tsx` | Pré-visualização do checkout |
+| `src/models/productKey.ts` | Inventário de chaves |
+| `src/models/inventoryReservation.tsx` | Reservas do inventário |
+| `src/lib/inventory/addKey.ts` | Cadastro de chaves |
+| `src/lib/inventory/encryption.ts` | Encriptação / fingerprint das chaves |
+| `src/lib/inventory/reservations.ts` | `reserveKeys`, `deliverKeys`, `releaseKeys` |
+| `src/schemas/adminProducts.ts` | Validação Zod do cadastro/edição |
+| `src/config/regions.ts` | Presets, países ISO, restrições de ativação |
+| `src/utils/regionNormalizer.ts` | Comparação de nome/plataforma/região para Eneba |
+| `src/lib/eneba/client.ts` | OAuth e cliente GraphQL Eneba |
+| `src/lib/eneba/searchCatalog.ts` | Pesquisa/listagem de produtos Eneba |
+| `src/lib/eneba/createAuction.ts` | Mutação de criação de anúncio |
+| `src/lib/eneba/syncNewProduct.ts` | Valida associação e inicia publicação |
+| `src/lib/eneba/registerCallback.ts` | Registo de callbacks Eneba |
+| `app/api/admin/products/route.ts` | Cadastro administrativo de produtos |
+| `app/api/admin/products/[id]/eneba/sync/route.ts` | Sincronização administrativa |
+| `app/api/admin/eneba/products/search/route.ts` | Pesquisa de catálogo Eneba |
+| `app/api/eneba/declared-stock/route.ts` | Callbacks `RESERVE`, `PROVIDE`, `CANCEL` |
+
+**Encontrar o código existente antes de criar novos ficheiros.** Verificar também componentes do admin, checkout, carrinho, página *My Games*, modelos de encomenda e rotas Stripe.
+
+## 4. Invariantes de negócio — não quebrar
+
+### Inventário e entrega
+
+- A **Neon Keys é a fonte de verdade das chaves**. Eneba e Stripe são canais/processadores, não inventários independentes.
+- Uma chave só pode ser atribuída/entregue a **uma** compra. Conservar reservas atómicas, índices únicos e idempotência já existentes.
+- As chaves são guardadas encriptadas e deduplicadas por fingerprint; não registar chaves em texto simples, logs, traces, erros, analytics nem respostas indevidas.
+- O stock disponível deve derivar dos estados reais das chaves/reservas, não de um contador não reconciliado.
+- Cancelar ou expirar reserva devolve stock **apenas se a chave não tiver sido entregue**. Nunca repor automaticamente uma chave já revelada.
+- Um erro externo não pode fazer desaparecer produto, chave, encomenda ou reserva local; falhas e estados intermédios devem ser rastreáveis e recuperáveis.
+- Testar simultaneidade entre vendas na loja e na Eneba. A contagem `declaredStock` enviada à Eneba é uma projeção do stock; **não substitui** a reserva atómica local.
+
+### Stripe e encomendas
+
+- Utilizar **EUR** no MVP e **cêntimos inteiros** no processamento comercial. O catálogo atual apresenta euros. Converter uma vez na fronteira do processamento e validar os totais no servidor.
+- Utilizar **Stripe Checkout alojado pela Stripe**. A loja reserva stock antes do pagamento e só entrega as chaves após confirmação segura.
+
+- **Nunca entregar chaves com base na página `success` ou num estado informado pelo cliente.** Confirmar pagamento através de webhook Stripe autenticado e/ou verificação servidor-servidor adequada.
+- Verificar a assinatura do webhook usando o corpo bruto e `STRIPE_WEBHOOK_SECRET` do ambiente correto.
+- Valores, preços, descontos, moeda, disponibilidade e produtos são validados no servidor; não confiar em preços/cart data enviados pelo navegador.
+- Criar uma ligação durável entre encomenda local, tentativa de pagamento/Checkout Session e reserva; definir estados claros para sucesso, falha, expiração, reembolso e eventos fora de ordem.
+- Processamento de eventos de webhook e entrega deve ser **idempotente** (incluindo retries e execução concorrente).
+- Não armazenar detalhes de cartão. Não simular pagamento confirmado em produção.
+- Após confirmação: entrega segura e recuperação no histórico/*My Games*, com autorização por proprietário.
+
+### Eneba
+
+- Manter a integração em **Sandbox** até concluir a validação ponta a ponta e obter autorização para ativar vendas.
+
+- **Fluxo desejado:** cadastrar produto e chaves na Neon Keys → pesquisar catálogo Eneba → validar nome/edição, DRM, tipo e cobertura regional → criar anúncio com `declaredStock` → confirmar ação → manter estoque sincronizado.
+- O checkbox de sincronização Eneba começa em `false` por padrão, mas **preserva o estado escolhido durante a sessão do formulário**; não o redefinir após cada cadastro sem pedido explícito.
+- Não obrigar preenchimento manual de `Eneba Product ID`. Busca automática, seleção de candidato quando ambíguo.
+- O tipo importa: `Game` ≠ `DLC`. Já foi observado um candidato com nome/plataforma/região iguais cujo `type.value` era `DLC` e que **não deve** ser associado como jogo completo.
+- Os rótulos de região (`EU`, `European Union`, `europe`, `GLOBAL`) não provam cobertura de países. Usar `src/config/regions.ts` e comparação conservadora. Um match apenas textual não é prova de compatibilidade das chaves.
+- Revisão regional deve ser leve: quando necessário, permitir confirmação explícita **após verificar compatibilidade por fonte confiável**; não exigir auditoria nominal de administradores. Não permitir que essa confirmação ignore nome, edição, DRM ou tipo incompatíveis.
+- Cadastro local **não pode falhar só porque a Eneba está indisponível ou não há correspondência**. Guardar a intenção e o estado pendente para recuperação.
+- `S_createAuction` deve começar com anúncio **desativado (`enabled: false`)** durante testes. Confirmar schema/semântica atuais antes de mutações.
+- Resposta de criação/início (`auctionId`, `actionId`) **não prova conclusão**. Confirmar por consulta `A_action` (ou mecanismo atual documentado) e reconciliar estados.
+- Não repetir cegamente uma chamada de criação que possa ter sido aceita remotamente se ocorreu timeout/erro de rede ou falha ao persistir o resultado; reconciliar para impedir anúncios duplicados.
+- Callbacks `RESERVE`, `PROVIDE`, `CANCEL`: autenticar, validar payload, tratar reenvios, manter idempotência e respeitar o ciclo de reserva/entrega/cancelamento.
+- Validar autenticação, formato, status de HTTP e resposta esperados pelos callbacks na documentação Eneba **atual**. Não presumir que código provisório esteja correto.
+- Não ativar anúncios para vendas até que callbacks, disponibilidade e entrega estejam testados ponta a ponta.
+- Sandbox e produção têm catálogos/credenciais separados. A Sandbox é limitada; isso não autoriza eliminar validações de segurança em produção.
+
+## 5. Produtos e regiões
+
+Campos do modelo `Product` incluem: `slug`, `name`, `description`, imagens, `platform`, `genre`, `region`, `regionPreset`, `includedCountries`, `excludedCountries`, `allowedCountries`, `type`, `salePrice`, `originalPrice`, `status`, `source`, `steamAppId` e subdocumento `eneba`.
+
+O subdocumento `eneba` contém `productId`, `auctionId`, `actionId`, `syncEnabled`, `status` e `lastSyncedAt`. O enum admite `unpublished`, `pending`, `creating`, `published`, `failed` e `needs_review`. A existência de um estado não demonstra que haja uma transição implementada.
+
+O utilizador rejeitou adicionar campos de auditoria regional (`approvedBy`, `approvedAt`, snapshots de decisão etc.) por serem dois administradores. Não reintroduzir sem necessidade e aprovação.
+
+Regiões conhecidas no código: `GLOBAL`, `EU`, `EEA`, `LATAM`, `NORTH_AMERICA`, `NORDICS`, `CUSTOM`; respetivas restrições são calculadas por países ISO 3166-1 alpha-2. Os aliases de região usados pela Eneba não garantem compatibilidade por país.
+
+## 6. Segurança, qualidade e operação
+
+- Todas as APIs administrativas exigem autorização no servidor; ocultar botão no cliente não basta.
+- Ações sensíveis devem ser revalidadas no backend. Nunca confiar em `productId`, `syncEnabled`, `confirmRegion`, preços ou estados vindos do formulário sem validação.
+- Não expor credenciais OAuth/Stripe, tokens de callback, chaves de produtos ou conteúdos sensíveis em logs. Remover debug temporário antes do lançamento.
+- Validar entradas com Zod ou esquema equivalente já adotado. Verificar limites, erros e estados inválidos.
+- Manter compatibilidade com TypeScript estrito e padrões existentes de Next.js App Router.
+- Não editar ficheiros de ambiente, segredos, produção ou esquema de dados irreversível sem instrução/autorização específica.
+- Não fazer chamadas a APIs externas que criem anúncios, publiquem ofertas, entreguem chaves ou processem pagamentos reais durante auditorias e testes unitários. Usar mocks/sandbox quando permitido.
+- Não executar migrações destrutivas nem apagar dados existentes.
+- Se não houver testes automatizados para um fluxo crítico, propor/adicionar testes focados antes da ativação em produção.
+- Validar com `npx tsc --noEmit --incremental false`, `npm run lint` e `npm run build`. O build escreve em `.next` e pode precisar de acesso ao Google Fonts. O `package.json` só define `dev`, `build`, `start` e `lint`. Não existe `npm test`. Executar apenas testes compatíveis com o isolamento dos dados e relatar as limitações.
+
+## 7. Estado conhecido e limitações
+
+### Verificações locais
+
+- Na Etapa 0, TypeScript, ESLint e build passaram. Os testes de configuração com valores sintéticos não abriram ligações. Não foram executados testes com escrita no Atlas, vendas, pagamentos ou callbacks reais.
+- A auditoria exercitou em memória a encriptação, a lógica de acesso administrativo e casos de validação de regiões e callbacks. Não comprovou autenticação real, transações, índices ou concorrência no Atlas.
+- `scripts/testInventory.ts` exige um produto de teste com cinco chaves sintéticas disponíveis e altera o inventário. `scripts/testMongoTransaction.ts` insere um documento. Ambos precisam de configuração de testes dedicada. `scripts/diagnose-eneba.ts` está comentado.
+
+### Implementação observada e pendências
+
+- **Autenticação**. Better Auth suporta email e Google no código. As rotas administrativas inspecionadas verificam `getAdminAccess()`. Rever as origens por ambiente. A edição de conta e a recuperação de palavra-passe não estão implementadas. O formulário de contacto está inativo.
+- **Loja**. Catálogo e carrinho existem. O carrinho aceita produtos esgotados e limita a quantidade sem consultar o stock. O catálogo inclui fornecedores, mas as reservas atuais exigem produtos manuais ativos.
+- **Inventário**. Reutilizar `src/lib/inventory/encryption.ts` para AES-256-GCM e deduplicação por HMAC. `src/lib/crypto.ts` usa outro formato. Não misturar nem migrar os formatos automaticamente. A repetição de uma reserva expirada pode devolver `reserved` e a entrega recusa-a. Falta libertação automática. A importação em lote pode ser parcial.
+- **Compras**. Checkout e cupões são apenas visuais e estão desativados. O modelo de encomendas exige campos de fornecedor. Não há integração Stripe, encomendas reais nem entrega pós-pagamento. O histórico usa `src/mocks/mockOrders.ts` com exemplos em reais e My Games mostra um estado vazio.
+- **Eneba**. Pesquisa automática, seleção, revalidação e início de anúncio desativado estão no código. Falta consultar `A_action`, recuperar operações ambíguas e sincronizar stock. O formulário ainda pode enviar um ID vazio em vez de `null`. A reposição não devolve os campos esperados para sincronização. A correspondência de várias regiões pode ser permissiva.
+- **Declared Stock**. O callback aceita apenas um anúncio em RESERVE e usa sete dias provisórios. O registo efetivo, os reenvios, a reconciliação de CANCEL e a entrega real continuam por validar.
+
+### Evidências de testes/conversas anteriores (podem estar desatualizadas)
+
+- Build Next.js chegou a passar após remoção de mocks e código legado.
+- Staging Vercel na branch `testes` chegou a funcionar com MongoDB Atlas e Google OAuth.
+- Acesso ao painel administrativo foi corrigido após novo deploy; `ADMIN_USER_IDS` suporta múltiplos IDs.
+- Cadastro de produtos e de chaves funcionou no staging, com persistência no Atlas.
+- Inventário com reserva/entrega/liberação teve testes de concorrência/idempotência que passaram numa etapa anterior; verificar cobertura e código atual.
+- Cliente OAuth Eneba Sandbox autenticou e `S_products` devolveu candidatos (incluindo *Half Life 3*).
+- Frontend administrativo já pesquisou candidatos, comparou nome/DRM/região e apresentou confirmação em casos regionais ambíguos.
+- O backend detectou corretamente um produto Eneba `DLC` incompatível com o `Game` local.
+
+### **Não demonstrado como concluído**
+
+- `S_createAuction` efetivamente concluído e validado por `A_action`.
+- Registo público e funcionamento real dos callbacks Eneba.
+- Sincronização de `declaredStock` após compras/adição/cancelamento.
+- Stripe Checkout real, webhooks idempotentes e entrega automática após pagamento.
+- Histórico real de encomendas e *My Games* com acesso autorizado.
+- Testes end-to-end integrados, hardening, prontidão de produção.
+
+**Não transformar código existente em “funcionalidade verificada” sem executá-lo e observar o resultado.**
+
+## 8. Como trabalhar neste repositório
+
+1. **Antes de alterar:** ler este ficheiro, inspecionar os ficheiros reais relacionados e descrever brevemente a abordagem e os riscos.
+2. **Implementar por módulo completo:** incluir schema/model, service, rota, UI e testes quando necessário; reutilizar serviços de inventário em vez de duplicar lógica.
+3. **Preservar comportamentos existentes:** não reescrever arquivos inteiros nem renomear caminhos por preferência estética quando uma alteração localizada é suficiente.
+4. **Não inventar contratos externos:** consultar a documentação oficial atual da Eneba/Stripe antes de implementar operações sensíveis; distinguir contratos confirmados de hipóteses.
+5. **Evitar regressões:** executar verificações pertinentes e apresentar resultados e limitações.
+6. **Reportar ao terminar:** ficheiros alterados, razão das alterações, comandos/testes executados, resultados, riscos e próximos passos.
+7. **Git:** trabalhar na branch de desenvolvimento adequada; não fazer merge/push para `master`, publicar em produção ou efetuar operações reais sem autorização explícita.
+8. **Discussão arquitetural:** decisões de negócio e alterações significativas de arquitetura devem ser submetidas ao utilizador para decisão antes da implementação.
+9. **Comunicação:** responder em português; manter nomes de identificadores, rotas e contratos de API conforme o código. Explicar claramente o que foi verificado e o que falta testar.
+
+## 9. Próxima etapa
+
+Desenvolver incrementalmente sobre a arquitetura existente. Começar pelo ciclo de expiração em `src/lib/inventory/reservations.ts`. Verificar repetição, libertação, disputa pela última unidade, entrega concorrente e falhas numa base de testes dedicada. Definir o tratamento de pagamentos tardios antes de ligar a Stripe. Preservar a intenção de lançar a loja direta antes da Eneba, se necessário.

@@ -1,7 +1,7 @@
 "use client";
 
 import useEmblaCarousel from "embla-carousel-react";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import ProductCard from "../components/productcard";
 import type { Product } from "../types/product";
 
@@ -13,19 +13,20 @@ interface PriceDealsProps {
   limit?: number;
 }
 
+const mobileQuery = "(max-width: 639px)";
+
+function subscribeToViewport(notify: () => void) {
+  const media = window.matchMedia(mobileQuery);
+  media.addEventListener("change", notify);
+  return () => media.removeEventListener("change", notify);
+}
+
 function useIsMobile() {
-  const [isMobile, setIsMobile] = useState<boolean | null>(null);
-
-  useEffect(() => {
-    const mql = window.matchMedia("(max-width: 639px)");
-    setIsMobile(mql.matches);
-
-    const handler = (e: MediaQueryListEvent) => setIsMobile(e.matches);
-    mql.addEventListener("change", handler);
-    return () => mql.removeEventListener("change", handler);
-  }, []);
-
-  return isMobile;
+  return useSyncExternalStore<boolean | null>(
+    subscribeToViewport,
+    () => window.matchMedia(mobileQuery).matches,
+    () => null,
+  );
 }
 
 export default function PriceDeals({

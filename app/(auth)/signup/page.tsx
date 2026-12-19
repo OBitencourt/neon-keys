@@ -31,7 +31,6 @@ export default function SignupPage() {
       setServerError(result.error.message);
       return;
     }
-    console.log(data)
     router.push(getRedirectTarget());
   }
 

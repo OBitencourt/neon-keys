@@ -21,7 +21,7 @@ export default function AboutPage() {
               </span>
             </h1>
             <p className="text-neon-gray text-lg max-w-lg mb-10 leading-relaxed">
-              Neon Keys was built by gamers, for gamers. We're passionate about
+              Neon Keys was built by gamers, for gamers. We&apos;re passionate about
               making games more accessible by offering fast, secure and
               affordable digital keys from around the world.
             </p>
@@ -79,7 +79,7 @@ export default function AboutPage() {
                   <p className="text-neon-white text-lg font-regular">
                     24/7 Support
                   </p>
-                  <p className="text-neon-gray text-md">We're here to help.</p>
+                  <p className="text-neon-gray text-md">We&apos;re here to help.</p>
                 </div>
               </div>
             </div>
@@ -164,7 +164,7 @@ export default function AboutPage() {
               </h2>
               <p className="text-neon-gray text-md mb-8 leading-relaxed max-w-md">
                 We believe that everyone deserves to enjoy the games they love.
-                That's why we work hard every day to bring you the best prices,
+                That&apos;s why we work hard every day to bring you the best prices,
                 the best service, and the best experience possible.
               </p>
               <Link
@@ -209,7 +209,7 @@ export default function AboutPage() {
                 <Image src="/gradient-diamond-about.svg" alt="Trust & Integrity" width={40} height={40} />
                 <h4 className="font-bold mb-3 mt-4">Trust & Integrity</h4>
                 <p className="text-neon-gray text-sm leading-relaxed">
-                  We're transparent and honest in everything we do.
+                  We&apos;re transparent and honest in everything we do.
                 </p>
               </div>
             </div>
@@ -236,7 +236,7 @@ export default function AboutPage() {
                 <Image src="/heart-about.svg" alt="Passion for Gaming" width={40} height={40} />
                 <h4 className="font-bold mb-3 mt-4">Passion for Gaming</h4>
                 <p className="text-neon-gray text-sm leading-relaxed">
-                  We're gamers too, and we love what we do.
+                  We&apos;re gamers too, and we love what we do.
                 </p>
               </div>
             </div>
@@ -260,7 +260,7 @@ export default function AboutPage() {
               <span className="text-neon-pink text-md font-mediu uppercase tracking-widest mb-2 block">
                 Why Choose Neon Keys?
               </span>
-              <h2 className="text-4xl font-bold mb-8">We've got your {" "}
+              <h2 className="text-4xl font-bold mb-8">We&apos;ve got your {" "}
                 <span className="bg-neon-gradient bg-clip-text text-transparent">
                   back.
                 </span>

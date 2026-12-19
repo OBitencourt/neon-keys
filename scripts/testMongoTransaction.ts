@@ -1,17 +1,8 @@
 import mongoose from "mongoose";
-import dotenv from "dotenv";
-
-dotenv.config({ path: ".env.local" });
-dotenv.config({ path: ".env" });
+import { getTestDatabaseUri } from "./testDatabase.mjs";
 
 async function main() {
-  const uri = process.env.MONGODB_URI;
-
-  if (!uri) {
-    throw new Error("MONGODB_URI não configurada");
-  }
-
-  await mongoose.connect(uri);
+  await mongoose.connect(getTestDatabaseUri());
 
   const session = await mongoose.startSession();
 
@@ -42,7 +33,7 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error("❌ Erro na transação:", error);
+main().catch(() => {
+  console.error("Transaction test failed. Check MONGODB_TEST_URI and transaction support.");
   process.exitCode = 1;
 });

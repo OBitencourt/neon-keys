@@ -1,6 +1,4 @@
-
 import "server-only";
-
 import { enebaGraphQL } from "@/src/lib/eneba/client";
 
 const CREATE_AUCTION = `
@@ -9,10 +7,6 @@ const CREATE_AUCTION = `
       success
       actionId
       auctionId
-      price {
-        amount
-        currency
-      }
     }
   }
 `;
@@ -22,16 +16,12 @@ type CreateAuctionResponse = {
     success: boolean;
     actionId: string | null;
     auctionId: string | null;
-    price: {
-      amount: number;
-      currency: string;
-    } | null;
   };
 };
 
 type CreateAuctionInput = {
   enebaProductId: string;
-  price: number; // Preço em euros
+  price: number;
   stock: number;
 };
 
@@ -41,7 +31,7 @@ export async function createEnebaAuction({
   stock,
 }: CreateAuctionInput) {
   if (process.env.ENEBA_ENV !== "sandbox") {
-    throw new Error("Eneba sandbox only");
+    throw new Error("Auction creation restricted to sandbox");
   }
 
   if (
@@ -50,10 +40,8 @@ export async function createEnebaAuction({
     !Number.isSafeInteger(stock) ||
     stock <= 0
   ) {
-    throw new Error("Invalid price or stock");
+    throw new Error("Invalid auction price or stock");
   }
-
-  const priceInCents = Math.round(price * 100);
 
   const response = await enebaGraphQL<CreateAuctionResponse>(
     CREATE_AUCTION,
@@ -63,7 +51,7 @@ export async function createEnebaAuction({
         enabled: false,
         declaredStock: stock,
         price: {
-          amount: priceInCents,
+          amount: Math.round(price * 100),
           currency: "EUR",
         },
       },
@@ -72,9 +60,16 @@ export async function createEnebaAuction({
 
   const result = response.S_createAuction;
 
-  if (!result?.success || !result.auctionId) {
-    throw new Error("Eneba auction creation failed");
+  if (
+    !result?.success ||
+    !result.auctionId ||
+    !result.actionId
+  ) {
+    throw new Error("Eneba did not confirm auction initiation");
   }
 
-  return result;
+  return {
+    auctionId: result.auctionId,
+    actionId: result.actionId,
+  };
 }

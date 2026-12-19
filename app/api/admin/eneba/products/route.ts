@@ -34,11 +34,8 @@ export async function GET(request: NextRequest) {
       success: true,
       products,
     });
-  } catch (error) {
-    console.error(
-      "Eneba product search failed",
-      error instanceof Error ? error.message : error,
-    );
+  } catch {
+    console.error("Eneba product search failed");
 
     return NextResponse.json(
       {

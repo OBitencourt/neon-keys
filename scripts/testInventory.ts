@@ -1,11 +1,10 @@
-import dotenv from "dotenv";
+import { getTestDatabaseUri } from "./testDatabase.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
-dotenv.config({ path: ".env.local" });
-dotenv.config({ path: ".env" });
-
 async function main() {
+  // Apenas neste processo e antes de importar os serviços de inventário.
+  process.env.MONGODB_URI = getTestDatabaseUri();
   const productId = process.env.TEST_PRODUCT_ID;
 
   if (!productId) {
@@ -13,7 +12,7 @@ async function main() {
   }
 
   // Importações após carregar as variáveis de ambiente
-  const { connectDB } = await import("@/src/lib/mongodb");
+  const { connectDB, db } = await import("@/src/lib/mongodb");
   const { ProductKeyModel } = await import(
     "@/src/models/productKey"
   );
@@ -21,6 +20,7 @@ async function main() {
     await import("@/src/lib/inventory/reservations");
   const mongoose = await import("mongoose");
 
+  assert.equal(db.databaseName, "neonkeys-test");
   await connectDB();
 
   const runId = randomUUID();
@@ -223,7 +223,7 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error("\n❌ INVENTORY TEST FAILED:", error);
+main().catch(() => {
+  console.error("Inventory test failed. Check MONGODB_TEST_URI and test fixtures.");
   process.exitCode = 1;
 });

@@ -5,7 +5,6 @@ import { getAdminAccess } from "@/src/lib/admin/acess";
 import { connectDB } from "@/src/lib/mongodb";
 import { ProductModel } from "@/src/models/product";
 import { ProductKeyModel } from "@/src/models/productKey";
-import { createProductSchema } from "@/src/schemas/adminProducts";
 
 import {
   regionLabel,
@@ -110,8 +109,8 @@ export async function PATCH(
       success: true,
       productId: id,
     });
-  } catch (error) {
-    console.error("Product update failed:", error);
+  } catch {
+    console.error("Product update failed");
 
     return NextResponse.json(
       { error: "Could not update product" },

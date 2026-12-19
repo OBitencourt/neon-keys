@@ -1,4 +1,3 @@
-
 import "server-only";
 
 import { enebaGraphQL } from "@/src/lib/eneba/client";
@@ -58,14 +57,39 @@ export async function searchEnebaCatalog(
     return [];
   }
 
-  const response = await enebaGraphQL<SearchResponse>(
-    SEARCH_PRODUCTS,
-    {
-      search,
-      first: 20,
-    },
-  );
+  const response = await enebaGraphQL<SearchResponse>(SEARCH_PRODUCTS, {
+    search,
+    first: 20,
+  });
 
-  return response.S_products.edges
-    .map((edge) => edge.node)
+  return response.S_products.edges.map((edge) => edge.node);
+}
+
+export async function listEnebaSandboxProducts() {
+  const query = `
+    query {
+      S_products(first: 20) {
+        edges {
+          node {
+            id
+            name
+            slug
+            drm { slug }
+            regions { code }
+            type { value }
+          }
+        }
+      }
+    }
+  `;
+
+  const response = await enebaGraphQL<{
+    S_products: {
+      edges: {
+        node: EnebaCatalogProduct;
+      }[];
+    };
+  }>(query);
+
+  return response.S_products.edges.map(({ node }) => node);
 }

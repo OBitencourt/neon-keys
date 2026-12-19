@@ -56,7 +56,7 @@ export default function OrdersPage() {
         </h1>
 
         <p className="mt-1 text-sm text-neon-gray lg:text-base">
-          view and manage your complete purchase history
+          Preview only. These sample orders do not reflect your purchases.
         </p>
       </header>
 
@@ -194,7 +194,10 @@ export default function OrdersPage() {
                       <td className="px-5 py-4 text-right">
                         <button
                           type="button"
+                          disabled
                           className="
+                                  disabled:opacity-50
+                                  disabled:cursor-not-allowed
                                   rounded-md
                                   border
                                   border-neon-pink
