@@ -141,8 +141,8 @@ async function settle(
   operation: "replay" | "deliver" | "cancel",
   session: ClientSession,
 ) {
-  if (reservation.status !== "reserved") return;
   if (reservation.paymentOrderId) throw new Error("Payment reconciliation required");
+  if (reservation.status !== "reserved") return;
 
   const now = new Date();
   if (!reservation.expiresAt) throw new Error("Missing reservation expiration");
@@ -215,25 +215,41 @@ export async function reserveCheckoutLine(
   );
 }
 
-// Usar exclusivamente na transação que regista o cancelamento confirmado.
-export async function releaseCanceledCheckout(
+function checkoutReservation(orderId: Types.ObjectId, line: CheckoutLine) {
+  if (!line.reservationId || !line.productId ||
+      line.reservationReference !== `${orderId}:${line.productId}`) {
+    throw new Error("Invalid checkout reference");
+  }
+  return {
+    _id: line.reservationId, paymentOrderId: orderId, source: "neonkeys",
+    referenceId: line.reservationReference, productId: line.productId, quantity: line.quantity,
+  };
+}
+
+// A transação da encomenda deve abranger todas as linhas.
+export async function finishCheckout(
   session: ClientSession,
   orderId: Types.ObjectId,
   lines: CheckoutLine[],
+  action: "cancelled" | "delivered",
 ) {
+  if (!lines.length) throw new Error("Empty checkout");
   for (const line of lines) {
     const reservation = await InventoryReservationModel.findOne({
-      _id: line.reservationId,
-      paymentOrderId: orderId,
-      source: "neonkeys",
-      referenceId: line.reservationReference,
-      productId: line.productId,
-      quantity: line.quantity,
-      status: "reserved",
+      ...checkoutReservation(orderId, line), status: "reserved",
     }).session(session);
     if (!reservation) throw new Error("Checkout reservation mismatch");
-    await finish(reservation, "cancelled", new Date(), session);
+    await finish(reservation, action, new Date(), session);
   }
+}
+
+// Apenas após validar a propriedade e os estados da encomenda no servidor.
+export async function readCheckoutKeys(orderId: Types.ObjectId, line: CheckoutLine) {
+  const reservation = await InventoryReservationModel.findOne({
+    ...checkoutReservation(orderId, line), status: "delivered",
+  }).session(null);
+  if (!reservation) throw new Error("Delivered reservation not found");
+  return readDeliveredKeys(reservation);
 }
 
 export async function reserveKeys(input: ReserveKeysInput): Promise<ReservationResult> {
@@ -317,7 +333,10 @@ export async function deliverKeys(input: ReservationIdentity) {
   if (reservation.releaseReason === "expired") throw new ReservationExpiredError();
   if (reservation.status !== "delivered") throw new Error("Reservation already released");
 
-  // A leitura pode ser repetida após falha de rede ou de desencriptação.
+  return { status: "delivered" as const, keys: await readDeliveredKeys(reservation) };
+}
+
+async function readDeliveredKeys(reservation: Reservation) {
   const keys = await ProductKeyModel.find({
     ...ownedKeys(reservation),
     status: "delivered",
@@ -327,14 +346,11 @@ export async function deliverKeys(input: ReservationIdentity) {
   const encryptedById = new Map(
     keys.map((key) => [key._id.toString(), key.encryptedKey as string]),
   );
-  return {
-    status: "delivered" as const,
-    keys: reservation.keyIds.map((id) => {
-      const encrypted = encryptedById.get(id.toString());
-      if (!encrypted) throw new Error("Delivered key not found");
-      return decryptKey(encrypted);
-    }),
-  };
+  return reservation.keyIds.map((id) => {
+    const encrypted = encryptedById.get(id.toString());
+    if (!encrypted) throw new Error("Delivered key not found");
+    return decryptKey(encrypted);
+  });
 }
 
 export async function releaseKeys(input: ReservationIdentity) {

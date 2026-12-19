@@ -22,9 +22,11 @@ type Props = {
   onPricesChanged: (prices: Record<string, number>) => void;
   children: ReactNode;
 };
+type Waiting = "processing" | "requires_action" | "delivery_pending" | "completed" | "closed";
+
 type Result =
   | { state: "ready"; amount: number; items: Price[]; clientSecret: string; paymentMethodTypes: string[] }
-  | { state: "pending" | "canceled" | "processing" | "requires_action" }
+  | { state: "pending" | "canceled" | Waiting }
   | { state: "error"; message: string };
 
 async function requestPayment(attemptId: string, action: "start" | "status" | "cancel", lines?: Line[]): Promise<Result> {
@@ -63,20 +65,31 @@ function PaymentDetails({ storageKey, lines, amount, billing, email, onPricesCha
   const elements = useElements();
   const selectedType = useRef<string | undefined>(undefined);
   const locked = useRef(false);
+  const completedAttempt = useRef<string | null>(null);
   const [busy, setBusy] = useState(true);
   const [ready, setReady] = useState(false);
-  const [waiting, setWaiting] = useState<"processing" | "requires_action" | null>(null);
+  const [waiting, setWaiting] = useState<Waiting | null>(null);
   const [hasAttempt, setHasAttempt] = useState(false);
   const [message, setMessage] = useState("");
 
   const showState = useCallback((result: Result, attemptId: string) => {
     if (result.state === "error") return setMessage(result.message);
-    if (result.state === "requires_action") {
+    if (result.state === "completed") {
+      completedAttempt.current = attemptId;
+      setWaiting("completed");
+      setMessage("Payment confirmed. Your test keys are ready in My Games.");
+    } else if (result.state === "delivery_pending") {
+      setWaiting("delivery_pending");
+      setMessage("Payment confirmed. Your keys are pending delivery. Do not pay again.");
+    } else if (result.state === "closed") {
+      setWaiting("closed");
+      setMessage("This payment is closed. Contact support if you need help.");
+    } else if (result.state === "requires_action") {
       setWaiting("requires_action");
       setMessage("Complete the authorization with your payment provider, then check the status here.");
     } else if (result.state === "processing") {
       setWaiting("processing");
-      setMessage("Awaiting server confirmation. Do not pay again. Delivery is disabled in test mode.");
+      setMessage("Awaiting server confirmation. Do not pay again.");
     } else if (result.state === "canceled") {
       if (localStorage.getItem(storageKey) === attemptId) localStorage.removeItem(storageKey);
       setHasAttempt(false);
@@ -109,6 +122,29 @@ function PaymentDetails({ storageKey, lines, amount, billing, email, onPricesCha
     void Promise.resolve().then(resume);
     return () => { active = false; };
   }, [storageKey, showState]);
+
+  // Consultas limitadas após o regresso ou enquanto a confirmação está pendente.
+  useEffect(() => {
+    if (waiting !== "processing" && waiting !== "delivery_pending" && waiting !== "requires_action") return;
+    let active = true;
+    const timers = [3000, 9000, 21000].map((delay) => setTimeout(async () => {
+      if (locked.current) return;
+      try {
+        const id = localStorage.getItem(storageKey);
+        if (!id) return;
+        const result = await requestPayment(id, "status");
+        if (active && !locked.current && result.state !== "error" && localStorage.getItem(storageKey) === id) {
+          showState(result, id);
+        }
+      } catch {
+        // O botão de consulta continua disponível mesmo sem rede.
+      }
+    }, delay));
+    return () => {
+      active = false;
+      timers.forEach(clearTimeout);
+    };
+  }, [waiting, storageKey, showState]);
 
   async function run(action: "start" | "status" | "cancel") {
     if (locked.current || busy) return;
@@ -178,6 +214,25 @@ function PaymentDetails({ storageKey, lines, amount, billing, email, onPricesCha
     void run("start");
   }
 
+  if (waiting === "completed") {
+    return (
+      <section className="rounded-xl bg-neon-gradient p-[1.5px]">
+        <div className="rounded-xl bg-black p-5 text-neon-white">
+          <p role="status">{message}</p>
+          <Link className="mt-4 inline-block text-neon-pink" href="/profile/mygames">My Games</Link>
+          <button type="button" className="ml-4 text-sm" onClick={() => {
+            if (localStorage.getItem(storageKey) === completedAttempt.current) localStorage.removeItem(storageKey);
+            selectedType.current = undefined;
+            setReady(false);
+            setHasAttempt(false);
+            setWaiting(null);
+            setMessage("");
+          }}>Start another purchase</button>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <form onSubmit={submit} className="min-w-0" aria-busy={busy}>
       <fieldset disabled={busy || !!waiting} className="flex min-w-0 flex-col gap-4">
@@ -213,7 +268,7 @@ function PaymentDetails({ storageKey, lines, amount, billing, email, onPricesCha
       {hasAttempt && (
         <div className="mt-3 flex gap-4 text-sm text-neon-pink">
           <button type="button" disabled={busy} onClick={() => run("status")}>Check status</button>
-          {waiting !== "processing" && <button type="button" disabled={busy} onClick={() => run("cancel")}>Cancel attempt</button>}
+          {(!waiting || waiting === "requires_action") && <button type="button" disabled={busy} onClick={() => run("cancel")}>Cancel attempt</button>}
         </div>
       )}
     </form>

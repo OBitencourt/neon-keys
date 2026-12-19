@@ -35,7 +35,7 @@ export type CheckoutOrder = {
   _id: Types.ObjectId;
   userId: string;
   attemptId: string;
-  items: (CheckoutLine & { unitSalePrice: number })[];
+  items: (CheckoutLine & { name: string; unitSalePrice: number })[];
   total: number;
   currency: string;
   checkoutExpiresAt: Date;
@@ -43,6 +43,7 @@ export type CheckoutOrder = {
   stripePaymentIntentId?: string;
   stripeStatus: string;
   paymentStatus: string;
+  fulfillmentStatus: string;
 };
 
 export class CheckoutError extends Error {

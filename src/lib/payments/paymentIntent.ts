@@ -5,7 +5,7 @@ import { Types } from "mongoose";
 import type Stripe from "stripe";
 import { connectDB } from "@/src/lib/mongodb";
 import { OrderModel } from "@/src/models/order";
-import { inventoryTransaction, releaseCanceledCheckout } from "@/src/lib/inventory/reservations";
+import { inventoryTransaction, finishCheckout } from "@/src/lib/inventory/reservations";
 import { CheckoutError, getOrder, type Buyer, type CheckoutOrder, type CheckoutRequest } from "./orders";
 import { testStripe } from "./stripe";
 
@@ -13,8 +13,11 @@ type Action = CheckoutRequest["action"];
 const busy = () => new CheckoutError(409, "Checkout is being updated. Please retry shortly.");
 
 function verifyIntent(order: CheckoutOrder, intent: Stripe.PaymentIntent) {
+  const total = order.items.reduce((sum, item) => sum + item.unitSalePrice * item.quantity, 0);
   if (
-    intent.livemode !== false || intent.metadata.orderId !== order._id.toString() ||
+    total !== order.total || !intent.id || !Number.isSafeInteger(order.total) || order.total <= 0 ||
+    (intent.status === "succeeded" && intent.amount_received !== order.total) ||
+    intent.livemode !== false || intent.metadata?.orderId !== order._id.toString() ||
     intent.amount !== order.total || intent.currency !== "eur" || order.currency !== "EUR" ||
     (order.stripePaymentIntentId && order.stripePaymentIntentId !== intent.id)
   ) {
@@ -26,6 +29,7 @@ async function resolveIntent(stripe: Stripe, order: CheckoutOrder) {
   if (order.stripePaymentIntentId) {
     return stripe.paymentIntents.retrieve(order.stripePaymentIntentId);
   }
+  if (order.paymentStatus === "paid" || order.stripeStatus === "succeeded") throw busy();
   // Uma resposta perdida pode esconder um Intent já criado. Não repetir a
   // criação depois da janela segura de retenção da chave de idempotência.
   if (Date.now() - order.createdAt.getTime() >= 23 * 60 * 60_000) {
@@ -39,17 +43,61 @@ async function resolveIntent(stripe: Stripe, order: CheckoutOrder) {
   }, { idempotencyKey: `neonkeys:create:${order._id}` });
 }
 
-async function synchronize(stripe: Stripe, snapshot: CheckoutOrder, action: Action) {
+const cancelable = ["requires_payment_method", "requires_confirmation", "requires_action"];
+const unlock = { paymentLock: 1, paymentLockUntil: 1 };
+class DeliveryError extends Error {}
+
+// O pagamento sobrevive à falha da transação de entrega, incluindo uma queda do processo.
+async function fulfill(order: CheckoutOrder, intent: Stripe.PaymentIntent, paymentLock: string) {
+  const guard = {
+    _id: order._id, userId: order.userId, paymentLock,
+    stripePaymentIntentId: intent.id, total: intent.amount, currency: "EUR",
+    fulfillmentStatus: { $in: ["pending", "failed"] },
+  };
+  const confirmed = await OrderModel.updateOne({
+    ...guard, paymentStatus: { $in: ["pending", "processing", "paid"] },
+  }, {
+    $set: { paymentStatus: "paid", stripeStatus: "succeeded", fulfillmentStatus: "pending" },
+  }, { writeConcern: { w: "majority" } });
+  if (!confirmed.matchedCount) throw busy();
+
+  const paid = { ...guard, paymentStatus: "paid", stripeStatus: "succeeded" };
+  try {
+    await inventoryTransaction(async (session) => {
+      const completed = await OrderModel.updateOne(paid, {
+        $set: { fulfillmentStatus: "completed", "items.$[].fulfillment.status": "completed" },
+        $unset: unlock,
+      }, { session });
+      if (!completed.matchedCount) throw busy();
+      await finishCheckout(session, order._id, order.items, "delivered");
+    });
+  } catch {
+    // Se o commit ocorreu e a resposta se perdeu, o filtro já não corresponde.
+    await OrderModel.updateOne(paid, {
+      $set: { fulfillmentStatus: "failed" }, $unset: unlock,
+    }).catch(() => undefined);
+    throw new DeliveryError();
+  }
+  return { state: "completed" } as const;
+}
+
+async function synchronize(
+  stripe: Stripe, snapshot: CheckoutOrder, action: Action, eventIntent?: Stripe.PaymentIntent,
+) {
   if (snapshot.paymentStatus === "canceled") return { state: "canceled" } as const;
-  if (!["pending", "processing"].includes(snapshot.paymentStatus) || snapshot.stripeStatus === "succeeded") {
-    return { state: "processing" } as const;
+  if (snapshot.paymentStatus === "paid" && snapshot.fulfillmentStatus === "completed") {
+    return { state: "completed" } as const;
+  }
+  if (!["pending", "processing", "paid"].includes(snapshot.paymentStatus)) {
+    return { state: "closed" } as const;
   }
 
   const paymentLock = randomUUID();
   const order: CheckoutOrder | null = await OrderModel.findOneAndUpdate({
     _id: snapshot._id, userId: snapshot.userId, attemptId: snapshot.attemptId,
-    paymentStatus: { $in: ["pending", "processing"] },
-    stripeStatus: { $ne: "succeeded" },
+    ...(eventIntent && { stripePaymentIntentId: eventIntent.id }),
+    paymentStatus: { $in: ["pending", "processing", "paid"] },
+    fulfillmentStatus: { $in: ["pending", "failed"] },
     $or: [{ paymentLockUntil: null }, { paymentLockUntil: { $lte: new Date() } }],
   }, {
     $set: { paymentLock, paymentLockUntil: new Date(Date.now() + 90_000) },
@@ -57,7 +105,6 @@ async function synchronize(stripe: Stripe, snapshot: CheckoutOrder, action: Acti
   if (!order) throw busy();
 
   const guard = { _id: order._id, userId: order.userId, paymentLock };
-  const unlock = { paymentLock: 1, paymentLockUntil: 1 };
   try {
     let intent = await resolveIntent(stripe, order);
     verifyIntent(order, intent);
@@ -69,57 +116,26 @@ async function synchronize(stripe: Stripe, snapshot: CheckoutOrder, action: Acti
       );
       if (!bound.matchedCount) throw busy();
       order.stripePaymentIntentId = intent.id;
+      if (intent.status === "succeeded") {
+        intent = await stripe.paymentIntents.retrieve(intent.id);
+        verifyIntent(order, intent);
+      }
     }
 
+    if (intent.status === "succeeded") return await fulfill(order, intent, paymentLock);
+    if (order.paymentStatus === "paid" || order.stripeStatus === "succeeded" ||
+        eventIntent?.status === "succeeded") throw busy();
+
     const shouldCancel = action === "cancel" || order.checkoutExpiresAt.getTime() <= Date.now();
-    const cancelable = ["requires_payment_method", "requires_confirmation", "requires_action"];
     if (shouldCancel && cancelable.includes(intent.status)) {
       intent = await stripe.paymentIntents.cancel(intent.id, {}, {
         idempotencyKey: `neonkeys:cancel:${order._id}`,
       });
       verifyIntent(order, intent);
+      if (intent.status !== "canceled") throw busy();
     }
 
-    const filter = {
-      ...guard, stripePaymentIntentId: intent.id,
-      paymentStatus: { $in: ["pending", "processing"] },
-    };
-    if (intent.status === "canceled") {
-      await inventoryTransaction(async (session) => {
-        const updated = await OrderModel.updateOne(filter, {
-          $set: { paymentStatus: "canceled", stripeStatus: "canceled" }, $unset: unlock,
-        }, { session });
-        if (!updated.matchedCount) throw busy();
-        await releaseCanceledCheckout(session, order._id, order.items);
-      });
-      return { state: "canceled" } as const;
-    }
-
-    // Mesmo "succeeded" fica pendente de confirmação pelo futuro webhook.
-    // Uma autorização externa já iniciada não deve originar outra confirmação.
-    const awaitingAction = intent.status === "requires_action";
-    const ready = !shouldCancel && !awaitingAction && cancelable.includes(intent.status);
-    const updated = await OrderModel.updateOne(filter, {
-      $set: { stripeStatus: intent.status, paymentStatus: ready ? "pending" : "processing" },
-      $unset: unlock,
-    });
-    if (!updated.matchedCount) throw busy();
-    if (awaitingAction) return { state: "requires_action" } as const;
-    if (!ready) return { state: "processing" } as const;
-    if (action !== "start") return { state: "pending" } as const;
-    if (!intent.payment_method_types?.length) {
-      throw new CheckoutError(409, "No payment methods are available. Cancel this attempt or contact support.");
-    }
-    if (!intent.client_secret || Date.now() >= order.checkoutExpiresAt.getTime()) throw busy();
-    return {
-      state: "ready" as const,
-      clientSecret: intent.client_secret,
-      paymentMethodTypes: intent.payment_method_types,
-      amount: order.total,
-      items: order.items.map((item) => ({
-        productId: item.productId.toString(), unitSalePrice: item.unitSalePrice,
-      })),
-    };
+    return await recordUnpaid(order, intent, paymentLock, action, shouldCancel);
   } catch (error) {
     // Falha ambígua: conservar a encomenda e TODAS as reservas. O bloqueio
     // expira mesmo se o MongoDB estiver indisponível neste momento.
@@ -128,7 +144,52 @@ async function synchronize(stripe: Stripe, snapshot: CheckoutOrder, action: Acti
   }
 }
 
-// Reutilizável por um futuro worker, sem expor segredos ou dados de outras contas.
+async function recordUnpaid(
+  order: CheckoutOrder, intent: Stripe.PaymentIntent, paymentLock: string,
+  action: Action, shouldCancel: boolean,
+) {
+  const filter = {
+    _id: order._id, userId: order.userId, paymentLock, stripePaymentIntentId: intent.id,
+    paymentStatus: { $in: ["pending", "processing"] },
+  };
+  if (intent.status === "canceled") {
+    await inventoryTransaction(async (session) => {
+      const updated = await OrderModel.updateOne(filter, {
+        $set: { paymentStatus: "canceled", stripeStatus: "canceled" }, $unset: unlock,
+      }, { session });
+      if (!updated.matchedCount) throw busy();
+      await finishCheckout(session, order._id, order.items, "cancelled");
+    });
+    return { state: "canceled" } as const;
+  }
+
+  // Uma autorização externa já iniciada não deve originar outra confirmação.
+  const awaitingAction = intent.status === "requires_action";
+  const ready = !shouldCancel && !awaitingAction && cancelable.includes(intent.status);
+  const updated = await OrderModel.updateOne(filter, {
+    $set: { stripeStatus: intent.status, paymentStatus: ready ? "pending" : "processing" },
+    $unset: unlock,
+  });
+  if (!updated.matchedCount) throw busy();
+  if (awaitingAction) return { state: "requires_action" } as const;
+  if (!ready) return { state: "processing" } as const;
+  if (action !== "start") return { state: "pending" } as const;
+  if (!intent.payment_method_types?.length) {
+    throw new CheckoutError(409, "No payment methods are available. Cancel this attempt or contact support.");
+  }
+  if (!intent.client_secret || Date.now() >= order.checkoutExpiresAt.getTime()) throw busy();
+  return {
+    state: "ready" as const,
+    clientSecret: intent.client_secret,
+    paymentMethodTypes: intent.payment_method_types,
+    amount: order.total,
+    items: order.items.map((item) => ({
+      productId: item.productId.toString(), unitSalePrice: item.unitSalePrice,
+    })),
+  };
+}
+
+// Recuperação limitada durante o checkout.
 export async function reconcileExpiredPayments(
   stripe: Stripe,
   scope: { userId: string } | { productId: string },
@@ -138,7 +199,7 @@ export async function reconcileExpiredPayments(
     ...("userId" in scope ? { userId: scope.userId } : { "items.productId": new Types.ObjectId(scope.productId) }),
     attemptId: { $exists: true, $ne: except },
     checkoutExpiresAt: { $lte: new Date() }, paymentStatus: { $in: ["pending", "processing"] },
-    stripeStatus: { $ne: "succeeded" },
+    fulfillmentStatus: { $in: ["pending", "failed"] },
   }).sort({ updatedAt: 1 }).limit(2).lean();
   for (const order of expired) {
     try {
@@ -157,5 +218,60 @@ export async function checkout(buyer: Buyer, request: CheckoutRequest) {
   }
   const order = await getOrder(buyer, request, (productId) =>
     reconcileExpiredPayments(stripe, { productId }, request.attemptId));
-  return synchronize(stripe, order, request.action);
+  try {
+    return await synchronize(stripe, order, request.action);
+  } catch (error) {
+    if (error instanceof DeliveryError) return { state: "delivery_pending" } as const;
+    throw error;
+  }
+}
+
+// O evento identifica a tentativa. A leitura atual na Stripe decide a transição.
+export async function reconcilePaymentIntent(stripe: Stripe, eventIntent: Stripe.PaymentIntent) {
+  await connectDB();
+  const order: CheckoutOrder | null = await OrderModel.findOne({
+    stripePaymentIntentId: eventIntent.id, attemptId: { $type: "string" },
+  }).lean();
+  if (!order) {
+    // O pedido pode ter chegado durante a associação local. Não associar por metadata.
+    const id = eventIntent.metadata?.orderId;
+    if (id && Types.ObjectId.isValid(id) && await OrderModel.findOne({
+      _id: new Types.ObjectId(id), attemptId: { $type: "string" },
+    }).lean()) throw busy();
+    return;
+  }
+  verifyIntent(order, eventIntent);
+  await synchronize(stripe, order, "status", eventIntent);
+}
+
+// A varredura global é exclusiva do cron autenticado em produção.
+export async function reconcilePaymentBatch() {
+  if (process.env.VERCEL_ENV !== "production") throw new Error("Global reconciliation disabled");
+  await connectDB();
+  const now = new Date();
+  const orders: CheckoutOrder[] = await OrderModel.find({
+    attemptId: { $type: "string" },
+    paymentStatus: { $in: ["pending", "processing", "paid"] },
+    fulfillmentStatus: { $in: ["pending", "failed"] },
+    $and: [
+      { $or: [{ paymentLockUntil: null }, { paymentLockUntil: { $lte: now } }] },
+      { $or: [
+        { checkoutExpiresAt: { $lte: now } },
+        { stripePaymentIntentId: { $type: "string" }, updatedAt: { $lte: new Date(Date.now() - 60_000) } },
+        { paymentStatus: "paid" },
+      ] },
+    ],
+  }).sort({ updatedAt: 1, _id: 1 }).limit(5).lean();
+  let failed = 0;
+  if (orders.length) {
+    const stripe = testStripe();
+    for (const order of orders) {
+      try {
+        await synchronize(stripe, order, "status");
+      } catch {
+        failed++;
+      }
+    }
+  }
+  return { scanned: orders.length, failed };
 }

@@ -227,7 +227,7 @@ export default async function ProductPage({
                   </p>
 
                   <p className="text-white text-xs sm:text-sm">
-                    Test payments do not deliver game keys.
+                    Test keys appear in My Games after payment confirmation.
                   </p>
                 </div>
               </div>

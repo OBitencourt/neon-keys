@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { recoverExpiredReservations } from "@/src/lib/inventory/reservations";
+import { reconcilePaymentBatch } from "@/src/lib/payments/paymentIntent";
 
 export const runtime = "nodejs";
 
@@ -20,8 +21,9 @@ export async function GET(request: Request) {
 
   try {
     const result = await recoverExpiredReservations();
-    return Response.json(result, {
-      status: result.failed ? 503 : 200,
+    const payments = await reconcilePaymentBatch();
+    return Response.json({ ...result, payments }, {
+      status: result.failed || payments.failed ? 503 : 200,
       headers: { "Cache-Control": "no-store" },
     });
   } catch {

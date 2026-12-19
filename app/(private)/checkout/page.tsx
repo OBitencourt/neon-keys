@@ -99,7 +99,7 @@ function CheckoutCart({ items, cartKey }: { items: CartItem[]; cartKey: string }
         </h1>
 
         <p className="mt-1 text-sm text-neon-gray">
-          Test mode · No game keys will be delivered.
+          Test mode · Only synthetic keys are available.
         </p>
       </div>
 

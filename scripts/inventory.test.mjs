@@ -8,13 +8,20 @@ import { createJiti } from "jiti";
 import { ObjectId } from "mongodb";
 import sift from "sift";
 import ts from "typescript";
+import Stripe from "stripe";
 
 // Executa o serviço real com coleções em memória. Não simula os bloqueios
 // do MongoDB, que são cobertos pelo ensaio opt-in em testInventory.ts.
 let keys, reservations, input, failRead, orders, products;
 
 function update(doc, change) {
-  Object.assign(doc, change.$set);
+  for (const [field, value] of Object.entries(change.$set ?? {})) {
+    if (field === "items.$[].fulfillment.status") {
+      doc.items = doc.items.map((item) => ({ ...item, fulfillment: { status: value } }));
+    } else {
+      doc[field] = value;
+    }
+  }
   for (const field of Object.keys(change.$unset ?? {})) delete doc[field];
 }
 
@@ -83,6 +90,7 @@ const OrderModel = {
     return [{ toObject: () => ({ ...order }) }];
   },
   findOne(filter) {
+    if (typeof filter._id === "string") filter._id = new ObjectId(filter._id);
     return { lean: () => orders.find(sift(filter)) };
   },
   find(filter) {
@@ -319,7 +327,7 @@ function route(path, env, modules) {
   const exports = {};
   const require = createRequire(import.meta.url);
   runInNewContext(outputText, {
-    exports, Response, Date, Error, URL, process: { env },
+    exports, Response, Uint8Array, Date, Error, URL, process: { env },
     require(id) {
       if (id === "node:crypto" || id === "zod" || id === "mongoose") return require(id);
       assert(Object.hasOwn(modules, id), "Unexpected route dependency");
@@ -333,6 +341,7 @@ test("cron bloqueia staging e pedidos não autorizados, comunica falhas parciais
   const env = { VERCEL_ENV: "preview", CRON_SECRET: randomUUID() };
   let calls = 0;
   const { GET } = route("../app/api/cron/inventory/expire/route.ts", env, {
+    "@/src/lib/payments/paymentIntent": { reconcilePaymentBatch: async () => ({ scanned: 0, failed: 0 }) },
     "@/src/lib/inventory/reservations": {
       recoverExpiredReservations: async () => ({ scanned: 1, failed: calls++ }),
     },
@@ -414,7 +423,7 @@ function paymentFixture() {
     async create(params, { idempotencyKey }) {
       calls.push(idempotencyKey);
       if (!intents.has(idempotencyKey)) {
-        intents.set(idempotencyKey, { ...params, livemode: false, id: randomUUID(),
+        intents.set(idempotencyKey, { ...params, livemode: false, id: "pi_" + randomUUID(), object: "payment_intent", amount_received: 0,
           payment_method_types: ["card", "mb_way", "revolut_pay", "link"],
           client_secret: randomUUID(), status: "requires_payment_method" });
       }
@@ -429,13 +438,15 @@ function paymentFixture() {
       return current;
     },
   };
-  const payments = route("../src/lib/payments/paymentIntent.ts", {}, {
+  const env = { STRIPE_WEBHOOK_SECRET: randomUUID() };
+  const sdk = { paymentIntents, webhooks: Stripe.webhooks };
+  const payments = route("../src/lib/payments/paymentIntent.ts", env, {
     "server-only": {},
     "@/src/lib/mongodb": { connectDB: async () => {} },
     "@/src/models/order": { OrderModel },
     "@/src/lib/inventory/reservations": inventory,
     "./orders": orderService,
-    "./stripe": { testStripe: () => ({ paymentIntents }) },
+    "./stripe": { testStripe: () => sdk },
   });
   async function send(body = start, user = person) {
     const { POST } = route("../app/api/checkout/payment-intent/route.ts", {}, {
@@ -457,7 +468,22 @@ function paymentFixture() {
     keys.push(syntheticKey(id, 2), syntheticKey(id, 3));
   }
   const action = (action) => send({ attemptId: start.attemptId, action });
-  return { send, action, start, calls, intents, paymentIntents, addProduct };
+  const { POST: webhook } = route("../app/api/stripe/webhook/route.ts", env, {
+    "@/src/lib/payments/stripe": { testStripe: () => sdk },
+    "@/src/lib/payments/paymentIntent": payments,
+  });
+  async function notify(type, object = [...intents.values()][0], overrides = {}) {
+    const payload = JSON.stringify({
+      id: "evt_" + randomUUID(), object: "event", type, livemode: false, data: { object },
+      ...overrides,
+    });
+    const signature = Stripe.webhooks.generateTestHeaderString({ payload, secret: env.STRIPE_WEBHOOK_SECRET });
+    return webhook(new Request("https://example.invalid/api/stripe/webhook", {
+      method: "POST", headers: { "stripe-signature": signature }, body: payload,
+    }));
+  }
+  return { send, action, start, calls, intents, paymentIntents, addProduct,
+    env, person, payments, notify, webhook };
 }
 
 test("checkout exige sessão e recusa montantes, linhas duplicadas e identificadores Stripe do cliente", async () => {
@@ -573,19 +599,23 @@ test("expiração local não permite entrega, libertação genérica nem cancela
   assert.ok(reservations.every((item) => item.status === "released"));
 });
 
-test("pagamento em processamento ou com sucesso após o prazo fica protegido sem entrega", async () => {
+function succeed(intent) {
+  intent.status = "succeeded";
+  intent.amount_received = intent.amount;
+}
+
+test("pagamento em processamento após o prazo fica protegido até ao sucesso", async () => {
   const { send, action, intents } = paymentFixture();
   await send();
   orders[0].checkoutExpiresAt = new Date(0);
   const [intent] = intents.values();
-  for (const status of ["processing", "succeeded"]) {
-    intent.status = status;
-    assert.deepEqual((await action("cancel")).body, { state: "processing" });
-    assert.equal(intent.status, status);
-    assert.equal(orders[0].paymentStatus, "processing");
-    assert.equal(orders[0].stripeStatus, status);
-    assert.equal(keys[0].status, "reserved");
-  }
+  intent.status = "processing";
+  assert.deepEqual((await action("cancel")).body, { state: "processing" });
+  assert.equal(keys[0].status, "reserved");
+  succeed(intent);
+  assert.deepEqual((await action("cancel")).body, { state: "completed" });
+  assert.equal(orders[0].paymentStatus, "paid");
+  assert.equal(keys[0].status, "delivered");
 });
 
 test("Intent de outra encomenda, live ou com montante divergente nunca devolve o segredo", async () => {
@@ -677,13 +707,13 @@ test("se o pagamento vencer a corrida de cancelamento, conserva todo o stock", a
   orders[0].checkoutExpiresAt = new Date(0);
   const [intent] = intents.values();
   t.mock.method(paymentIntents, "cancel", async () => {
-    intent.status = "succeeded";
+    succeed(intent);
     throw new Error("state changed");
   });
   assert.equal((await action("cancel")).status, 503);
-  assert.deepEqual((await action("status")).body, { state: "processing" });
-  assert.equal(keys[0].status, "reserved");
-  assert.equal(orders[0].fulfillmentStatus, "pending");
+  assert.deepEqual((await action("status")).body, { state: "completed" });
+  assert.equal(keys[0].status, "delivered");
+  assert.equal(orders[0].fulfillmentStatus, "completed");
 });
 
 test("configuração Stripe recusa chaves ausentes ou live antes de instanciar o SDK", () => {
@@ -819,12 +849,12 @@ test("regresso da autorização externa não volta a confirmar nem entrega duran
   intent.status = "processing";
   orders[0].checkoutExpiresAt = new Date(0);
   assert.deepEqual((await action("status")).body, { state: "processing" });
-  intent.status = "succeeded";
-  assert.deepEqual((await action("status")).body, { state: "processing" });
+  succeed(intent);
+  assert.deepEqual((await action("status")).body, { state: "completed" });
   assert.equal(calls.length, 1);
-  assert.equal(orders[0].paymentStatus, "processing");
-  assert.equal(orders[0].fulfillmentStatus, "pending");
-  assert.equal(keys[0].status, "reserved");
+  assert.equal(orders[0].paymentStatus, "paid");
+  assert.equal(orders[0].fulfillmentStatus, "completed");
+  assert.equal(keys[0].status, "delivered");
 });
 
 test("autorização externa recusada permite tentar outro método no mesmo Intent", async () => {
@@ -838,4 +868,251 @@ test("autorização externa recusada permite tentar outro método no mesmo Inten
   assert.deepEqual((await send()).body, body);
   assert.equal(calls.length, 1);
   assert.equal(keys[0].status, "reserved");
+});
+
+const successEvent = "payment_intent.succeeded";
+
+async function paidFixture() {
+  const fixture = paymentFixture();
+  fixture.addProduct();
+  assert.equal((await fixture.send()).status, 200);
+  const [intent] = fixture.intents.values();
+  succeed(intent);
+  return { ...fixture, intent };
+}
+
+test("webhook valida os bytes exatos, assinatura, tolerância, segredo e ambiente", async () => {
+  const { webhook, notify, env, intent } = await paidFixture();
+  const payload = JSON.stringify({ type: successEvent, data: { object: intent }, livemode: false });
+  const sign = (timestamp) => Stripe.webhooks.generateTestHeaderString({
+    payload, secret: env.STRIPE_WEBHOOK_SECRET, timestamp,
+  });
+  const post = (body, signature) => webhook(new Request("https://example.invalid/", {
+    method: "POST", headers: signature ? { "stripe-signature": signature } : {}, body,
+  }));
+  assert.equal((await post(payload)).status, 400);
+  assert.equal((await post(payload, "invalid")).status, 400);
+  assert.equal((await post(payload + " ", sign())).status, 400);
+  assert.equal((await post(payload, sign(Math.floor(Date.now() / 1000) - 600))).status, 400);
+  assert.equal((await notify(successEvent, intent, { livemode: true })).status, 400);
+  assert.equal((await notify(successEvent, { ...intent, livemode: true })).status, 400);
+  assert.equal((await notify("customer.created")).status, 200);
+  delete env.STRIPE_WEBHOOK_SECRET;
+  assert.equal((await post(payload, "invalid")).status, 503);
+  assert.equal(orders[0].paymentStatus, "pending");
+  assert.ok(keys.every((item) => item.status === "reserved"));
+});
+
+test("evento válido, duplicados e eventos antigos entregam uma só vez todas as unidades", async (t) => {
+  const { intent, notify, action } = await paidFixture();
+  const updateKeys = t.mock.method(ProductKeyModel, "updateMany");
+  const event = { id: "evt_" + randomUUID() };
+  const expected = reservations.flatMap((row) => row.keyIds.map(String));
+  failRead = true; // Entregar não requer desencriptação.
+  for (let i = 0; i < 2; i++) {
+    const res = await notify(successEvent, intent, event);
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), "");
+  }
+  assert.equal((await notify(successEvent)).status, 200);
+  for (const [type, status] of [
+    ["payment_intent.payment_failed", "requires_payment_method"],
+    ["payment_intent.processing", "processing"],
+    ["payment_intent.canceled", "canceled"],
+    ["charge.refunded", "succeeded"],
+    ["charge.dispute.created", "succeeded"],
+  ]) {
+    assert.equal((await notify(type, { ...intent, status, amount_received: 0 })).status, 200);
+  }
+  assert.deepEqual((await action("cancel")).body, { state: "completed" });
+  assert.equal(updateKeys.mock.callCount(), 2);
+  assert.equal(orders[0].paymentStatus, "paid");
+  assert.equal(orders[0].fulfillmentStatus, "completed");
+  assert.ok(orders[0].items.every((line) => line.fulfillment.status === "completed" && !line.keys));
+  assert.ok(reservations.every((row) => row.status === "delivered"));
+  assert.deepEqual(reservations.flatMap((row) => row.keyIds.map(String)), expected);
+  assert.equal(new Set(expected).size, 3);
+  assert.ok(keys.every((key) => key.status === "delivered" && key.deliveredAt));
+  await assert.rejects(deliverKeys(reservations[0]), /reconciliation/);
+});
+
+test("montante, recebido, moeda, modo, metadata ou associação divergentes impedem entrega", async () => {
+  const { intent, notify } = await paidFixture();
+  const snapshot = { ...intent };
+  for (const change of [{ amount: 1 }, { amount_received: 1 }, { currency: "usd" },
+    { metadata: { orderId: randomUUID() } }, { livemode: true }, { status: "processing" }]) {
+    Object.assign(intent, change);
+    assert.equal((await notify(successEvent, snapshot)).status, 503);
+    Object.assign(intent, snapshot);
+  }
+  assert.equal((await notify(successEvent, { ...intent, currency: "usd" })).status, 503);
+  assert.equal((await notify(successEvent, { ...intent, id: "pi_" + randomUUID() })).status, 503);
+  assert.equal((await notify(successEvent, { ...intent, id: "pi_" + randomUUID(), metadata: {} })).status, 200);
+  delete orders[0].stripePaymentIntentId;
+  assert.equal((await notify(successEvent)).status, 503);
+  assert.equal(orders[0].stripePaymentIntentId, undefined);
+  assert.equal(orders[0].paymentStatus, "pending");
+  assert.ok(keys.every((key) => key.status === "reserved"));
+});
+
+test("webhooks simultâneos respeitam o bloqueio e o reenvio não duplica a entrega", async (t) => {
+  const { paymentIntents, notify } = await paidFixture();
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const retrieve = paymentIntents.retrieve;
+  t.mock.method(paymentIntents, "retrieve", async (id) => {
+    entered.resolve();
+    await release.promise;
+    return retrieve(id);
+  });
+  const change = t.mock.method(ProductKeyModel, "updateMany");
+  const first = notify(successEvent);
+  await entered.promise;
+  try {
+    assert.equal((await notify(successEvent)).status, 503);
+  } finally {
+    release.resolve();
+  }
+  assert.equal((await first).status, 200);
+  assert.equal((await notify(successEvent)).status, 200);
+  assert.equal(change.mock.callCount(), 2);
+});
+
+test("falha na segunda linha mantém pagamento confirmado, reverte todas as entregas e permite retomar", async () => {
+  const { notify, action } = await paidFixture();
+  const original = keys[2].reservationItemId;
+  keys[2].reservationItemId = "foreign";
+  assert.equal((await notify(successEvent)).status, 503);
+  assert.equal(orders[0].paymentStatus, "paid");
+  assert.equal(orders[0].fulfillmentStatus, "failed");
+  assert.ok(reservations.every((row) => row.status === "reserved"));
+  assert.ok(keys.every((key) => key.status === "reserved"));
+  assert.deepEqual((await action("status")).body, { state: "delivery_pending" });
+  keys[2].reservationItemId = original;
+  assert.deepEqual((await action("status")).body, { state: "completed" });
+  assert.ok(keys.every((key) => key.status === "delivered"));
+});
+
+test("perda da resposta após commit não converte uma entrega concluída em falha", async (t) => {
+  const { notify } = await paidFixture();
+  const updateKeys = t.mock.method(ProductKeyModel, "updateMany");
+  t.mock.method(session, "endSession", async () => { throw new Error("transport"); }, { times: 1 });
+  assert.equal((await notify(successEvent)).status, 503);
+  assert.equal(orders[0].fulfillmentStatus, "completed");
+  assert.equal((await notify(successEvent)).status, 200);
+  assert.equal(updateKeys.mock.callCount(), 2);
+});
+
+test("Stripe indisponível não altera o inventário e um reenvio posterior recupera a encomenda", async (t) => {
+  const { notify, paymentIntents } = await paidFixture();
+  t.mock.method(paymentIntents, "retrieve", async () => { throw new Error("transport"); }, { times: 1 });
+  assert.equal((await notify(successEvent)).status, 503);
+  assert.ok(keys.every((key) => key.status === "reserved"));
+  assert.equal((await notify(successEvent)).status, 200);
+  assert.ok(keys.every((key) => key.status === "delivered"));
+});
+
+test("método assíncrono mantém reservas durante processamento e falha recuperável", async () => {
+  const { send, notify, intents, calls } = paymentFixture();
+  const { body } = await send();
+  const [intent] = intents.values();
+  intent.status = "processing";
+  assert.equal((await notify("payment_intent.processing")).status, 200);
+  assert.equal(orders[0].paymentStatus, "processing");
+  intent.status = "requires_payment_method";
+  assert.equal((await notify("payment_intent.payment_failed")).status, 200);
+  assert.equal(orders[0].paymentStatus, "pending");
+  assert.equal(keys[0].status, "reserved");
+  assert.deepEqual((await send()).body, body);
+  assert.equal(calls.length, 1);
+  orders[0].checkoutExpiresAt = new Date(0);
+  succeed(intent);
+  assert.equal((await notify("payment_intent.processing", { ...intent, status: "processing" })).status, 200);
+  assert.equal(keys[0].status, "delivered");
+});
+
+test("apenas o cancelamento confirmado liberta todas as linhas, incluindo reenvios", async () => {
+  const { send, notify, intents, addProduct } = paymentFixture();
+  addProduct();
+  await send();
+  const [intent] = intents.values();
+  await notify("payment_intent.canceled", { ...intent, status: "canceled" });
+  assert.ok(keys.every((key) => key.status === "reserved"));
+  intent.status = "canceled";
+  for (let i = 0; i < 2; i++) assert.equal((await notify("payment_intent.canceled")).status, 200);
+  assert.equal(orders[0].paymentStatus, "canceled");
+  assert.ok(keys.every((key) => key.status === "available"));
+  assert.ok(reservations.every((row) => row.status === "released"));
+});
+
+test("lote recupera pagamento sem webhook, estado antigo e bloqueio abandonado sem varrer Preview", async () => {
+  const { env, payments } = await paidFixture();
+  const order = orders[0];
+  order.paymentStatus = "processing";
+  order.stripeStatus = "succeeded";
+  order.updatedAt = new Date(0);
+  order.paymentLockUntil = new Date(Date.now() + 60_000);
+  env.VERCEL_ENV = "preview";
+  await assert.rejects(payments.reconcilePaymentBatch(), /disabled/);
+  env.VERCEL_ENV = "production";
+  assert.equal((await payments.reconcilePaymentBatch()).scanned, 0);
+  order.paymentLockUntil = new Date(0);
+  assert.equal((await payments.reconcilePaymentBatch()).scanned, 1);
+  assert.equal(orders[0].fulfillmentStatus, "completed");
+  assert.equal((await payments.reconcilePaymentBatch()).scanned, 0);
+});
+
+test("lote retoma falha entre a gravação do pagamento e a entrega", async (t) => {
+  const { env, payments, notify } = await paidFixture();
+  t.mock.method(ProductKeyModel, "startSession", async () => { throw new Error("offline"); }, { times: 1 });
+  assert.equal((await notify(successEvent)).status, 503);
+  assert.equal(orders[0].fulfillmentStatus, "failed");
+  assert.equal(orders[0].paymentStatus, "paid");
+  env.VERCEL_ENV = "production";
+  assert.equal((await payments.reconcilePaymentBatch()).failed, 0);
+  assert.equal(orders[0].fulfillmentStatus, "completed");
+});
+
+test("lote cancela abandonos após o prazo e mantém stock quando a Stripe falha", async (t) => {
+  const { send, env, payments, paymentIntents } = paymentFixture();
+  await send();
+  env.VERCEL_ENV = "production";
+  orders[0].checkoutExpiresAt = new Date(0);
+  t.mock.method(paymentIntents, "cancel", async () => { throw new Error("transport"); }, { times: 1 });
+  assert.equal((await payments.reconcilePaymentBatch()).failed, 1);
+  assert.equal(keys[0].status, "reserved");
+  assert.equal((await payments.reconcilePaymentBatch()).failed, 0);
+  assert.equal(keys[0].status, "available");
+});
+
+test("a revelação é privada, exige pagamento e entrega e relê as mesmas unidades pela ordem original", async () => {
+  const { person, notify } = await paidFixture();
+  async function reveal(user, origin = "https://example.invalid") {
+    const { POST } = route("../app/api/checkout/keys/route.ts", {}, {
+      "@/src/lib/auth": { auth: { api: { getSession: async () => user && { user } } } },
+      "@/src/lib/mongodb": { connectDB: async () => {} },
+      "@/src/models/order": { OrderModel },
+      "@/src/lib/inventory/reservations": inventory,
+    });
+    const res = await POST(new Request("https://example.invalid/api/checkout/keys", {
+      method: "POST", headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({ orderId: orders[0]._id.toString() }),
+    }));
+    assert.match(res.headers.get("cache-control"), /private, no-store/);
+    return res;
+  }
+  assert.equal((await reveal(person)).status, 404);
+  await notify(successEvent);
+  assert.equal((await reveal(null)).status, 401);
+  assert.equal((await reveal({ id: randomUUID() })).status, 404);
+  assert.equal((await reveal(person, "https://other.invalid")).status, 403);
+  failRead = true;
+  assert.equal((await reveal(person)).status, 503);
+  failRead = false;
+  const first = await (await reveal(person)).json();
+  assert.deepEqual(first.items.flatMap((item) => item.keys), keys.map((key) => key.encryptedKey));
+  assert.deepEqual(await (await reveal(person)).json(), first);
+  orders[0].paymentStatus = "refunded";
+  assert.equal((await reveal(person)).status, 404);
+  assert.ok(keys.every((item) => item.status === "delivered"));
 });
