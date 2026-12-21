@@ -55,7 +55,7 @@ export default function PriceDeals({
     return limit ? filtered.slice(0, limit) : filtered;
   }, [products, minPrice, maxPrice, limit]);
 
-  const sectionTitle = title ?? `ATÉ ${maxPrice} €`;
+  const sectionTitle = title ?? (minPrice ? `€${minPrice} – €${maxPrice}` : `UP TO €${maxPrice}`);
 
   if (deals.length === 0) return null;
 

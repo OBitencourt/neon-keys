@@ -19,6 +19,7 @@ export function RevealKeys({ orderId }: { orderId: string }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ orderId }),
         cache: "no-store",
+        signal: AbortSignal.timeout(15000),
       });
       if (!response.ok) throw new Error();
       setItems((await response.json()).items);

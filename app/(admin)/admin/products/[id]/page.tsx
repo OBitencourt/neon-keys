@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { getAdminAccess } from "@/src/lib/admin/acess";
 import { Types } from "mongoose";
 
 import { connectDB } from "@/src/lib/mongodb";
@@ -17,6 +18,7 @@ export default async function EditProductPage({ params }: PageProps) {
     notFound();
   }
 
+  if (!(await getAdminAccess()).isAdmin) notFound();
   await connectDB();
 
   const product = await ProductModel.findOne({

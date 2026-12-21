@@ -138,7 +138,7 @@ export default function SteamImagePicker({
         </p>
       )}
 
-      {data && (
+      {data && data.appId === Number(steamAppId) && (
         <div className="space-y-6">
           <div className="border-t border-white/10 pt-5">
             <h4 className="mb-3 text-sm font-semibold text-white">

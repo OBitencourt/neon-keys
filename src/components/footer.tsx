@@ -1,24 +1,17 @@
 import Image from "next/image";
 
-const shopLinks = [
-  "All Products",
-  "Steam Games",
-  "Epic Games",
-  "Xbox Games",
-  "Playstation Games",
-  "Gift Cards",
-];
-
-const supportLinks = [
-  "FAQ",
-  "Delivery",
-  "Returns & Refunds",
-  "Terms of Service",
-  "Privacy Policy",
-  "Contact Us",
-];
-
-const companyLinks = ["About Us", "Blog", "B2B", "Affiliates"];
+const pages: Record<string, string> = {
+  "All Products": "/shop",
+  "Steam Games": "/shop?platform=Steam",
+  "Epic Games": "/shop?platform=Epic%20Games",
+  "Xbox Games": "/shop?platform=Xbox",
+  "PlayStation Games": "/shop?platform=PlayStation",
+  "Contact Us": "/contact",
+  "About Us": "/about-us",
+};
+const shopLinks = Object.keys(pages).slice(0, 5);
+const supportLinks = ["Contact Us"];
+const companyLinks = ["About Us"];
 
 const paymentMethods = [
   { name: "Visa", icon: "/visa1.svg" },
@@ -34,7 +27,7 @@ function FooterColumn({ title, links }: { title: string; links: string[] }) {
         {links.map((link) => (
           <li key={link}>
             <a
-              href="#"
+              href={pages[link]}
               className="text-[#FFEDED] hover:text-neon-pink transition-colors text-base"
             >
               {link}
@@ -49,8 +42,8 @@ function FooterColumn({ title, links }: { title: string; links: string[] }) {
 export default function Footer() {
   return (
     <footer className="bg-black px-8 pt-16 pb-8">
-      <div className="flex flex-col md:flex-row gap-12 md:gap-0 max-w-390 mx-auto items-start">
-        <div className="md:w-72 shrink-0">
+      <div className="flex flex-col xl:flex-row gap-12 xl:gap-0 max-w-390 mx-auto items-start">
+        <div className="xl:w-72 shrink-0">
           <div className="text-4xl font-semibold tracking-tight mb-4">
             <span className="text-neon-white">NEON</span>{" "}
             <span className="bg-neon-gradient bg-clip-text text-transparent">KEYS</span>
@@ -61,7 +54,7 @@ export default function Footer() {
           </p>
         </div>
 
-        <div className="hidden md:block w-0.5 self-stretch bg-white rounded-full mx-10" />
+        <div className="hidden xl:block w-0.5 self-stretch bg-white rounded-full mx-10" />
 
         <div className="flex flex-1 flex-col sm:flex-row justify-between gap-10">
           <FooterColumn title="SHOP" links={shopLinks} />
@@ -69,17 +62,17 @@ export default function Footer() {
           <FooterColumn title="COMPANY" links={companyLinks} />
         </div>
 
-        <div className="hidden md:block w-0.5 self-stretch bg-white rounded-full mx-10" />
+        <div className="hidden xl:block w-0.5 self-stretch bg-white rounded-full mx-10" />
 
         <div className="shrink-0 flex flex-col items-center">
           <h4 className="text-neon-white text-lg font-semibold mb-5 tracking-wide">
             WE ACCEPT
           </h4>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 gap-3">
             {paymentMethods.map((method) => (
               <div key={method.name} className="bg-neon-gradient rounded-lg p-[1.5px]">
-                <div className="flex items-center justify-center w-20 h-11 p- rounded-lg bg-black">
+                <div className="flex items-center justify-center w-20 h-11 rounded-lg bg-black">
                   {/* Troque pelo logo real da bandeira/carteira */}
                   <Image src={method.icon} alt={method.name} width={50} height={30} />
                 </div>
@@ -88,7 +81,7 @@ export default function Footer() {
           </div>
 
           <p className="text-neon-white text-sm font-semibold mt-4 tracking-wide">
-            100% SECURE
+            TEST MODE
           </p>
         </div>
       </div>

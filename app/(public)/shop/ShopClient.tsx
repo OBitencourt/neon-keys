@@ -5,102 +5,45 @@ import ShopBanner from "@/src/components/shop/shopbanner";
 import ShopFilters from "@/src/components/shop/shopFilters";
 import ProductCard from "@/src/components/productcard";
 import type { Product } from "@/src/types/product";
-import {
-  ShopFilterState,
-  defaultFilters,
-} from "@/src/utils/shopfilters";
+import { initialFilters, shopOptions, shopResults } from "@/src/utils/shopfilters";
+import Link from "next/link";
 
 const sortOptions = [
-  { value: "best-selling", label: "Best selling" },
+  { value: "newest", label: "Newest" },
+  { value: "discount", label: "Biggest discount" },
   { value: "price-asc", label: "Price: low to high" },
   { value: "price-desc", label: "Price: high to low" },
   { value: "name-asc", label: "Name: A to Z" },
 ];
 
-function applyFilters(
-  products: Product[],
-  filters: ShopFilterState,
-) {
-  return products.filter((p) => {
-    if (
-      filters.category !== "All Products" &&
-      filters.category !== "Gift Cards"
-    ) {
-      const platformFromCategory = filters.category.replace(
-        " Games",
-        "",
-      );
-
-      if (p.platform !== platformFromCategory) return false;
-    }
-
-    if (
-      filters.genres.length > 0 &&
-      !filters.genres.includes(p.genre)
-    ) {
-      return false;
-    }
-
-    if (
-      filters.platforms.length > 0 &&
-      !filters.platforms.includes(p.platform)
-    ) {
-      return false;
-    }
-
-    if (
-      p.price < filters.priceRange[0] ||
-      p.price > filters.priceRange[1]
-    ) {
-      return false;
-    }
-
-    return true;
-  });
-}
-
-function sortProducts(products: Product[], sortBy: string) {
-  const sorted = [...products];
-
-  switch (sortBy) {
-    case "price-asc":
-      return sorted.sort((a, b) => a.price - b.price);
-
-    case "price-desc":
-      return sorted.sort((a, b) => b.price - a.price);
-
-    case "name-asc":
-      return sorted.sort((a, b) => a.name.localeCompare(b.name));
-
-    default:
-      return sorted;
-  }
-}
-
-interface ShopClientProps {
-  products: Product[];
-}
-
-export default function ShopClient({
-  products,
-}: ShopClientProps) {
-  const [filters, setFilters] =
-    useState<ShopFilterState>(defaultFilters);
-
-  const [sortBy, setSortBy] = useState("best-selling");
+export default function ShopClient({ products, search, genre, platform, sort }: {
+  products: Product[]; search: string; genre?: string; platform?: string; sort?: string;
+}) {
+  const options = useMemo(() => shopOptions(products), [products]);
+  const [filters, setFilters] = useState(() => initialFilters(options.maximum, genre, platform));
+  const [sortBy, setSortBy] = useState(sort === "discount" ? sort : "newest");
   const [filtersOpen, setFiltersOpen] = useState(false);
-
   const filteredProducts = useMemo(
-    () => sortProducts(applyFilters(products, filters), sortBy),
-    [products, filters, sortBy],
+    () => shopResults(products, filters, sortBy, search),
+    [products, filters, sortBy, search],
   );
 
   // Trava o scroll enquanto o modal de filtros está aberto
   useEffect(() => {
-    document.body.style.overflow = filtersOpen ? "hidden" : "";
-
+    if (!filtersOpen) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setFiltersOpen(false);
+    };
+    const desktop = window.matchMedia("(min-width: 768px)");
+    const close = () => setFiltersOpen(false);
+    desktop.addEventListener("change", close);
+    window.addEventListener("keydown", dismiss);
     return () => {
-      document.body.style.overflow = "";
+      document.body.style.overflow = previous;
+      desktop.removeEventListener("change", close);
+      window.removeEventListener("keydown", dismiss);
     };
   }, [filtersOpen]);
 
@@ -108,7 +51,7 @@ export default function ShopClient({
     <div className="bg-black min-h-screen">
       <ShopBanner />
 
-      <div className="px-4 pb-16 sm:px-8 md:px-16 lg:px-36 max-w-420 mx-auto flex flex-col md:flex-row gap-6 md:gap-8 items-start">
+      <div className="px-4 pb-16 sm:px-8 md:px-6 lg:px-12 2xl:px-36 max-w-420 mx-auto flex flex-col md:flex-row gap-6 md:gap-8 items-start">
         <div
           onClick={() => setFiltersOpen(false)}
           className={`${
@@ -131,7 +74,7 @@ export default function ShopClient({
               ×
             </button>
 
-            <ShopFilters onChange={setFilters} />
+            <ShopFilters options={options} filters={filters} onChange={setFilters} />
           </div>
         </div>
 
@@ -145,6 +88,7 @@ export default function ShopClient({
 
             <div className="self-end rounded-lg bg-neon-gradient p-0.5 sm:self-auto">
               <select
+                aria-label="Sort products"
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value)}
                 className="cursor-pointer appearance-none rounded-lg bg-black px-3 py-2 text-sm text-neon-white outline-none sm:px-4 sm:text-md"
@@ -162,8 +106,15 @@ export default function ShopClient({
             </div>
           </div>
 
-          {/* Produtos */}
-          <div className="grid grid-cols-2 gap-4 sm:gap-6 lg:grid-cols-4 lg:gap-10">
+          {search && <p className="mb-4 wrap-anywhere text-neon-white">Results for “{search}”</p>}
+          {(!filteredProducts.length || search) && (
+            <p role="status" className="mb-5 text-neon-gray">
+              {!filteredProducts.length && "No games match your search or filters. "}
+              {search || genre || platform ? <Link className="text-neon-pink" href="/shop">Show all games</Link> :
+                <button className="text-neon-pink" onClick={() => setFilters(initialFilters(options.maximum))}>Reset filters</button>}
+            </p>
+          )}
+          <div className="grid grid-cols-2 gap-4 sm:gap-6 lg:grid-cols-3 2xl:grid-cols-4 lg:gap-7">
             {filteredProducts.map((product) => (
               <ProductCard
                 key={product.id}

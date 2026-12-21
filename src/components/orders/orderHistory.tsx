@@ -81,7 +81,7 @@ export function OrderHistory({ orders }: { orders: Order[] }) {
       <div className="mt-6 flex flex-col gap-3 sm:flex-row">
         <div className="relative flex-1">
           <Image
-            src="/icons/search-icon.svg"
+            src="/lupa-searchbar.svg"
             alt=""
             width={16}
             height={16}
@@ -95,6 +95,7 @@ export function OrderHistory({ orders }: { orders: Order[] }) {
               setSearch(e.target.value);
               setPage(1);
             }}
+            aria-label="Search orders"
             placeholder="search by order number or game name"
             className="
                     h-11

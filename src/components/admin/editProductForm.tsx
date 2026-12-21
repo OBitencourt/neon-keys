@@ -81,6 +81,7 @@ export default function EditProductForm({
   async function handleSave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
+    if (saving || product.publishedOnEneba) return;
     setSaving(true);
     setError("");
     setSuccess("");

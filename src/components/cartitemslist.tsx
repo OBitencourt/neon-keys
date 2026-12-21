@@ -1,20 +1,21 @@
 "use client";
 
+import { quantityLimit, stockIssue, stockLabel } from "@/src/utils/availability";
+import { PLATFORM_ICONS, DEFAULT_PLATFORM_ICON } from "@/src/utils/platformIcons";
+import { GameImage } from "@/src/components/gameImage";
 import Image from "next/image";
 import type { CartItem } from "../types/cart";
 import { formatPrice, getDiscountPercent } from "../utils/priceFunctions";
 
 interface CartItemsListProps {
+  checked: boolean;
   items: CartItem[];
   onQuantityChange: (productId: string, quantity: number) => void;
   onRemove: (productId: string) => void;
 }
 
-function platformIconPath(platform: string) {
-  return `/icon-${platform.toLowerCase().replace(/\s+/g, "-")}.svg`;
-}
-
 export default function CartItemsList({
+  checked,
   items,
   onQuantityChange,
   onRemove,
@@ -22,6 +23,7 @@ export default function CartItemsList({
   return (
     <div className="flex flex-col gap-4">
       {items.map(({ product, quantity }) => {
+        const issue = stockIssue({ product, quantity });
         const discount = getDiscountPercent(
           product.price,
           product.originalPrice,
@@ -43,7 +45,7 @@ export default function CartItemsList({
               {/* Capa */}
               <div className="relative flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-neon-gray/30 text-neon-gray md:h-45 md:w-45">
                 {product.image ? (
-                  <Image
+                  <GameImage
                     src={product.image}
                     alt={product.name}
                     fill
@@ -74,12 +76,12 @@ export default function CartItemsList({
                     <button
                         type="button"
                         onClick={() => onRemove(product.id)}
-                        aria-label="Remover item"
+                        aria-label={`Remove ${product.name}`}
                         className="shrink-0 bg-zinc-900 p-1.5 rounded-md hover:bg-zinc-800 transition-colors"
                     >
                         <Image
                         src="/gradient-trash.svg"
-                        alt="Remover"
+                        alt=""
                         width={24}
                         height={24}
                         className="h-5 w-5 md:h-6 md:w-6"
@@ -92,7 +94,7 @@ export default function CartItemsList({
                   <span className="flex items-center gap-1.5">
                     Platform
                     <Image
-                      src={platformIconPath(product.platform)}
+                      src={PLATFORM_ICONS[product.platform] || DEFAULT_PLATFORM_ICON}
                       alt={product.platform}
                       width={18}
                       height={18}
@@ -113,14 +115,18 @@ export default function CartItemsList({
                   </span>
                 </div>
 
-                <div className="mt-3 flex justify-end md:mt-3">
-                  
-
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                  {checked && (
+                    <p className={issue ? "text-sm text-red-400" : "text-sm text-neon-gray"}>
+                      {issue || stockLabel(product)}
+                    </p>
+                  )}
                   <div className="flex bg-neon-gradient p-0.5 items-center rounded-lg overflow-hidden">
                     <div className="bg-zinc-950 rounded-md">
                       <button
-                        aria-label="Diminuir quantidade"
-                        className="rounded-tl-sm rounded-bl-sm border-transparent border-r px-2 py-1 text-zinc-400 transition-colors hover:border-zinc-600 hover:bg-zinc-800 hover:text-white md:px-3 md:py-1.5"
+                        disabled={quantity <= 1}
+                        aria-label="Decrease quantity"
+                        className="disabled:opacity-40 disabled:cursor-not-allowed rounded-tl-sm rounded-bl-sm border-transparent border-r px-2 py-1 text-zinc-400 transition-colors hover:border-zinc-600 hover:bg-zinc-800 hover:text-white md:px-3 md:py-1.5"
                         onClick={() =>
                           onQuantityChange(
                             product.id,
@@ -134,8 +140,9 @@ export default function CartItemsList({
                         {quantity}
                       </span>
                       <button
-                        aria-label="Aumentar quantidade"
-                        className="rounded-tr-sm rounded-br-sm border-transparent border-l px-2 py-1 text-zinc-400 transition-colors hover:border-zinc-600 hover:bg-zinc-800 hover:text-white md:px-3 md:py-1.5"
+                        disabled={!checked || quantity >= quantityLimit(product)}
+                        aria-label="Increase quantity"
+                        className="disabled:opacity-40 disabled:cursor-not-allowed rounded-tr-sm rounded-br-sm border-transparent border-l px-2 py-1 text-zinc-400 transition-colors hover:border-zinc-600 hover:bg-zinc-800 hover:text-white md:px-3 md:py-1.5"
                         onClick={() =>
                           onQuantityChange(product.id, quantity + 1)
                         }

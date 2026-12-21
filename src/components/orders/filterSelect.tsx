@@ -1,5 +1,3 @@
-import Image from "next/image";
-
 export function FilterSelect({
   value,
   onChange,
@@ -13,6 +11,7 @@ export function FilterSelect({
     <div className="relative">
 
       <select
+        aria-label={options[0].label}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         className="
@@ -39,13 +38,7 @@ export function FilterSelect({
         ))}
       </select>
 
-      <Image
-        src="/icons/chevron-down-icon.svg"
-        alt=""
-        width={16}
-        height={16}
-        className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2"
-      />
+      <span aria-hidden className="pointer-events-none absolute right-3 top-2 text-neon-gray">⌄</span>
 
     </div>
   );

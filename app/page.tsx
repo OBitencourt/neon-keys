@@ -12,6 +12,7 @@ export default async function MainPage() {
 
   return (
     <div className="min-h-screen bg-black">
+      {!products.length && <p className="p-8 text-center text-neon-gray">No games available yet.</p>}
       <HeroSection products={products} />
 
       <BestDeals products={products} />

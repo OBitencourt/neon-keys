@@ -1,35 +1,21 @@
 import Image from "next/image";
 import Link from "next/link";
 
-interface Category {
-  id: string;
-  label: string;
-  image: string;
-  href: string;
-}
-
-const categories: Category[] = [
-  { id: "acao", label: "AÇÃO", image: "/action-category.png", href: "/shop" },
-  { id: "terror", label: "TERROR", image: "/terror-category.png", href: "/shop" },
-  { id: "indie", label: "INDIE", image: "/indie-category.png", href: "/shop" },
-  { id: "multiplayer", label: "MULTIPLAYER", image: "/multiplayer-category.png", href: "/shop" },
-  { id: "casuais", label: "CASUAIS", image: "/casual-category.png", href: "/shop" },
-  { id: "corrida", label: "CORRIDA", image: "/race-category.png", href: "/shop" },
-];
+import { categories } from "./categories";
 
 export default function CategoriesMap() {
   return (
     <section className="w-full py-16 sm:px-8">
       <div className="mx-auto w-full max-w-[1240px]">
         <h2 className="mb-6 font-gabarito text-3xl font-bold tracking-wide text-left sm:text-5xl">
-          <span className="text-neon-white font-medium">CATEGORIAS </span>
+          <span className="text-neon-white font-medium">GAME </span>
           <span className="bg-neon-gradient font-bold bg-clip-text text-transparent">
-            MAIS BUSCADAS
+            CATEGORIES
           </span>
         </h2>
 
         <div className="grid w-full grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-3">
-          {categories.map((category) => (
+          {categories.filter((category) => category.featured).map((category) => (
             <Link
               key={category.id}
               href={category.href}

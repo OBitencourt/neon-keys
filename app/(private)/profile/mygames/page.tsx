@@ -40,7 +40,7 @@ export default async function MyGamesPage({ searchParams }: {
         {purchases.slice(0, 20).map((purchase) => (
           <section key={String(purchase._id)} className="rounded-xl bg-neon-gradient p-[1.5px]">
             <div className="rounded-xl bg-black p-5 text-neon-white">
-              <p className="mb-2 text-sm text-neon-gray">{purchase.createdAt.toLocaleDateString("en-GB")}</p>
+              <p className="mb-2 text-sm text-neon-gray">{purchase.createdAt.toLocaleDateString("en-GB", { timeZone: "Europe/Lisbon" })}</p>
               {purchase.items.map((item: { name: string; quantity: number }, index: number) => (
                 <p key={index}>{item.quantity} × {item.name}</p>
               ))}

@@ -7,7 +7,9 @@ export function proxy(request: NextRequest) {
   const sessionCookie = getSessionCookie(request)
 
     if(!sessionCookie && request.nextUrl.pathname.startsWith('/profile')) {
-      return NextResponse.redirect(new URL('/login', request.url))
+      const login = new URL('/login', request.url)
+      login.searchParams.set('redirect', request.nextUrl.pathname)
+      return NextResponse.redirect(login)
     }
 
     return NextResponse.next()

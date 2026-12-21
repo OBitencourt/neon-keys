@@ -29,12 +29,14 @@ function update(doc, change) {
 
 const session = {
   async withTransaction(work) {
+    const savedProducts = products.map((doc) => ({ ...doc }));
     const savedOrders = orders.map((doc) => ({ ...doc }));
     const savedKeys = keys.map((doc) => ({ ...doc }));
     const savedReservations = reservations.map((doc) => ({ ...doc }));
     try {
       return await work(this);
     } catch (error) {
+      products = savedProducts;
       orders = savedOrders;
       keys = savedKeys;
       reservations = savedReservations;
@@ -45,6 +47,22 @@ const session = {
 };
 
 const ProductKeyModel = {
+  async insertMany(rows, options) {
+    assert.equal(options.session, session);
+    for (const row of rows) {
+      if (keys.some((key) => key.fingerprint === row.fingerprint)) throw duplicate();
+      keys.push({ ...row, _id: new ObjectId() });
+    }
+  },
+  async init() {},
+  async aggregate([{ $match }]) {
+    const rows = new Map();
+    for (const key of keys.filter(sift($match))) {
+      const id = String(key.productId);
+      rows.set(id, (rows.get(id) ?? 0) + 1);
+    }
+    return [...rows].map(([_id, quantity]) => ({ _id, quantity }));
+  },
   startSession: async () => session,
   async findOneAndUpdate(filter, change) {
     const key = keys.find(sift(filter));
@@ -117,10 +135,17 @@ const OrderModel = {
 };
 
 const ProductModel = {
+  async create([row], options) {
+    assert.equal(options.session, session);
+    const game = { ...row, _id: new ObjectId() };
+    products.push(game);
+    return [game];
+  },
   exists: () => ({ session: () => true }),
   find(filter) {
     const rows = products.filter(sift(filter));
-    return { select: () => ({ session: () => ({ lean: () => rows }) }) };
+    const query = { select: () => query, session: () => query, sort: () => query, lean: () => rows };
+    return query;
   },
 };
 
@@ -136,7 +161,10 @@ const load = createJiti(import.meta.url, {
     "@/src/models/order": { OrderModel },
     "@/src/models/productKey": { ProductKeyModel },
     "@/src/models/inventoryReservation": { InventoryReservationModel },
+    "@/src/lib/admin/acess": { getAdminAccess: async () => ({ isAdmin: true }) },
     "./encryption": {
+      encryptKey: () => randomUUID(),
+      getKeyFingerprint: (value) => "mock-" + value,
       decryptKey(value) {
         if (failRead) throw new Error("Read failure");
         return value;
@@ -1297,4 +1325,245 @@ test("histórico renderiza seis encomendas por página e soma apenas pagamentos 
   assert.match(html, /2 × Other/);
   assert.doesNotMatch(html, /Game 6/);
   assert.equal(html.match(/View details/g).length, 6);
+});
+
+const availability = load("../src/utils/availability.ts");
+const catalog = load("../src/lib/products.ts");
+const { POST: checkStock } = load("../app/api/cart/availability/route.ts");
+const { useCartStore: cart } = load("../src/context/cartContext.ts");
+const { shopOptions, shopResults, initialFilters } = load("../src/utils/shopfilters.ts");
+const { safeRedirect } = load("../src/utils/redirect.ts");
+const { getDiscountPercent } = load("../src/utils/priceFunctions.ts");
+
+function checkCart(ids) {
+  return checkStock(new Request("https://example.invalid/api/cart/availability", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ids }),
+  }));
+}
+
+test("catálogo mantém jogos ativos esgotados e conta só chaves que a reserva pode adquirir", async () => {
+  paymentFixture();
+  const id = input.productId;
+  keys.push(...["reserved", "delivered", "disabled"].map((status) => ({ ...syntheticKey(id, 2), status })));
+  keys.push({ ...syntheticKey(id, 3), deliveredAt: new Date() });
+  keys.push({ ...syntheticKey(id, 4), reservationItemId: "occupied" });
+  const [game] = await catalog.getProducts();
+  assert.equal(availability.stockLabel(game), "1 in stock");
+  keys[0].status = "reserved";
+  const [empty] = await catalog.getProducts();
+  assert.equal(availability.stockLabel(empty), "Out of stock");
+  assert.equal(availability.quantityLimit(empty), 0);
+  products[0].status = "inactive";
+  assert.deepEqual(await catalog.getProducts(), []);
+});
+
+test("carrinho impede adição sem stock, quantidades inválidas, excesso e duplicações", async () => {
+  paymentFixture();
+  const [game] = await catalog.getProducts();
+  const { addItem, updateQuantity, clearCart } = cart.getState();
+  clearCart();
+  for (const row of [{ stock: 0 }, { stock: undefined }, { stockStatus: "out_of_stock" }, { source: "supplier" }]) {
+    assert.equal(addItem({ ...game, ...row }), false);
+  }
+  for (const quantity of [-1, 0, 0.5, 2, NaN, Infinity]) assert.equal(addItem(game, quantity), false);
+  assert.equal(addItem(game), true);
+  assert.equal(addItem(game), false);
+  for (const quantity of [0, -1, 1.5, 2, NaN]) updateQuantity(game.id, quantity);
+  assert.equal(cart.getState().items[0].quantity, 1);
+  assert.equal(addItem({ ...game, stock: 20 }, 9), true);
+  assert.equal(addItem({ ...game, stock: 20 }), false);
+  assert.equal(cart.getState().items.length, 1);
+  assert.equal(cart.getState().items[0].quantity, 10);
+  assert.equal(reservations.length, 0);
+});
+
+test("validação em lote é privada, não devolve chaves e rejeita identificadores inválidos", async (t) => {
+  const { start, addProduct } = paymentFixture();
+  addProduct();
+  const ids = start.items.map((row) => row.productId);
+  const find = t.mock.method(ProductModel, "find");
+  const count = t.mock.method(ProductKeyModel, "aggregate");
+  for (const invalid of [[], [ids[0], ids[0]], [{}], ["invalid"], Array.from({ length: 21 }, () => String(new ObjectId()))]) {
+    assert.equal((await checkCart(invalid)).status, 400);
+  }
+  const response = await checkCart(ids);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("cache-control"), /no-store/);
+  const body = await response.json();
+  assert.deepEqual(body.products.map((item) => item.stock), [1, 2]);
+  assert.doesNotMatch(JSON.stringify(body), /fingerprint|encryptedKey|reservation|synthetic-/);
+  assert.equal(find.mock.callCount(), 1);
+  assert.equal(count.mock.callCount(), 1);
+  assert.equal(reservations.length, 0);
+});
+
+test("produto esgota ou é desativado depois da adição sem remover a linha", async () => {
+  paymentFixture();
+  const [game] = await catalog.getProducts();
+  const { clearCart, addItem, refreshProducts, removeItem } = cart.getState();
+  clearCart();
+  addItem(game);
+  keys[0].status = "reserved";
+  refreshProducts((await (await checkCart([game.id])).json()).products);
+  assert.match(availability.stockIssue(cart.getState().items[0]), /Out of stock/);
+  products[0].status = "inactive";
+  refreshProducts((await (await checkCart([game.id])).json()).products);
+  assert.match(availability.stockIssue(cart.getState().items[0]), /unavailable/);
+  assert.equal(cart.getState().items[0].quantity, 1);
+  removeItem(game.id);
+  assert.equal(cart.getState().items.length, 0);
+});
+
+test("revalidação identifica todas as faltas, atualiza preços e permite redução explícita", async () => {
+  const { addProduct } = paymentFixture();
+  addProduct();
+  products[1].name = "Second";
+  const games = await catalog.getProducts();
+  const { clearCart, addItem, refreshProducts, updateQuantity } = cart.getState();
+  clearCart();
+  addItem(games[0]);
+  addItem(games[1], 2);
+  products.shift();
+  products[0].salePrice = 8.19;
+  keys.pop();
+  refreshProducts((await (await checkCart(games.map((game) => game.id))).json()).products);
+  const [first, second] = cart.getState().items;
+  assert.equal(first.product.name, "Synthetic");
+  assert.match(availability.stockIssue(first), /unavailable/);
+  assert.equal(second.product.name, "Second");
+  assert.equal(second.product.price, 8.19);
+  assert.equal(availability.stockIssue(second), "Only 1 unit available. You requested 2.");
+  updateQuantity(second.product.id, 1);
+  assert.equal(availability.stockIssue(cart.getState().items[1]), "");
+});
+
+test("stock muda depois da validação e antes de reservar, sem cobrança nem entrega parcial", async () => {
+  const { send, start, addProduct, calls } = paymentFixture();
+  addProduct();
+  const ids = start.items.map(({ productId }) => productId);
+  assert.deepEqual((await (await checkCart(ids)).json()).products.map((p) => p.stock), [1, 2]);
+  keys[2].status = "reserved";
+  const result = await send();
+  assert.equal(result.status, 409);
+  assert.equal(result.body.noOrder, true);
+  assert.equal(calls.length + reservations.length + orders.length, 0);
+  assert.deepEqual((await (await checkCart(ids)).json()).products.map((p) => p.stock), [1, 1]);
+});
+
+test("duas contas veem a última chave e apenas a primeira conclui a reserva", async (t) => {
+  const { start, send, paymentIntents, calls } = paymentFixture();
+  const snapshots = await Promise.all([checkCart([input.productId]), checkCart([input.productId])]);
+  for (const snapshot of snapshots) assert.equal((await snapshot.json()).products[0].stock, 1);
+  const reserved = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const create = paymentIntents.create;
+  t.mock.method(paymentIntents, "create", async (...args) => {
+    reserved.resolve();
+    await resume.promise;
+    return create(...args);
+  });
+  const winner = send();
+  await reserved.promise;
+  try {
+    const loser = await send({ ...start, attemptId: randomUUID() }, { id: randomUUID(), email: "other@example.invalid" });
+    assert.equal(loser.status, 409);
+    assert.equal(loser.body.noOrder, true);
+  } finally {
+    resume.resolve();
+  }
+  assert.equal((await winner).body.state, "ready");
+  assert.equal(orders.length, 1);
+  assert.equal(reservations.length, 1);
+  assert.equal(calls.length, 1);
+  assert.equal(keys[0].status, "reserved");
+  assert.equal((await send()).body.state, "ready");
+});
+
+test("falha da consulta devolve 503 sem expor o erro nem modificar o inventário", async (t) => {
+  paymentFixture();
+  t.mock.method(ProductKeyModel, "aggregate", async () => { throw new Error("internal"); });
+  const response = await checkCart([input.productId]);
+  assert.equal(response.status, 503);
+  assert.doesNotMatch(await response.text(), /internal/);
+  assert.equal(keys[0].status, "available");
+});
+
+test("limpeza pós-compra só afeta o carrinho correspondente", async () => {
+  paymentFixture();
+  const [game] = await catalog.getProducts();
+  const { clearCart, addItem, completePurchase } = cart.getState();
+  clearCart();
+  addItem(game);
+  const signature = availability.cartSignature(cart.getState().items);
+  completePurchase(signature + "other");
+  assert.equal(cart.getState().items.length, 1);
+  completePurchase(signature);
+  assert.equal(cart.getState().items.length, 0);
+});
+
+test("Shop combina pesquisa e filtros com contagens reais, preço máximo e ordenação", () => {
+  const games = [
+    { name: "Beta", genre: "RPG", platform: "Epic Games", price: 600, originalPrice: 1200 },
+    { name: "Alpha", genre: "RPG", platform: "Steam", price: 8 },
+    { name: "Delta", genre: "Action", platform: "Steam", price: 10 },
+  ];
+  const options = shopOptions(games);
+  assert.equal(options.maximum, 600);
+  assert.equal(options.categoryOptions[0].count, 3);
+  assert.equal(options.genreOptions[0].count, 2);
+  const filters = initialFilters(options.maximum);
+  assert.equal(shopResults(games, filters, "name-asc", "")[0].name, "Alpha");
+  assert.equal(shopResults(games, filters, "price-desc", "")[0].name, "Beta");
+  assert.equal(shopResults(games, filters, "price-asc", "")[0].name, "Alpha");
+  assert.equal(shopResults(games, filters, "discount", "")[0].name, "Beta");
+  Object.assign(filters, { category: "Epic Games", genres: ["RPG"], platforms: ["Epic Games"] });
+  assert.equal(shopResults(games, filters, "", "beTA").length, 1);
+  assert.equal(shopResults(games, filters, "", "missing").length, 0);
+  filters.priceRange = [0, 20];
+  assert.equal(shopResults(games, filters, "", "").length, 0);
+  for (const price of [0, -1, 0.01, 99.99, 101]) assert.equal(getDiscountPercent(price, 100), null);
+});
+
+test("regresso da autenticação aceita apenas caminhos internos", () => {
+  for (const path of [null, "//example.invalid", "/\\example.invalid", "/\n/example.invalid", "https://example.invalid"]) {
+    assert.equal(safeRedirect(path), "/shop");
+  }
+  assert.equal(safeRedirect("/checkout"), "/checkout");
+});
+
+test("reposição administrativa não reativa um jogo desativado nem guarda parte de um lote em conflito", async () => {
+  const { POST } = load("../app/api/admin/products/[id]/keys/route.ts");
+  paymentFixture();
+  products[0].status = "inactive";
+  const request = (values) => POST(new Request("https://example.invalid", {
+    method: "POST", body: JSON.stringify({ keys: values }),
+  }), { params: Promise.resolve({ id: input.productId }) });
+  const first = randomUUID();
+  const added = await request([first]);
+  assert.equal(added.status, 200);
+  assert.equal(keys.length, 2);
+  assert.equal(products[0].status, "inactive");
+  assert.equal((await request([randomUUID(), first])).status, 409);
+  assert.equal(keys.length, 2);
+  assert.equal(products[0].status, "inactive");
+});
+
+test("cadastro de produto e lote inicial são atómicos, sem preços com frações de cêntimo", async () => {
+  const { POST } = load("../app/api/admin/products/route.ts");
+  const values = {
+    name: "Synthetic", description: "", genre: "RPG", platform: "Steam", salePrice: 1.99, originalPrice: null,
+    regionPreset: "GLOBAL", includedCountries: [], excludedCountries: [], image: "", heroImage: "",
+    gallery: [], steamAppId: null, keys: [randomUUID()],
+  };
+  const submit = (data) => POST(new Request("https://example.invalid", {
+    method: "POST", body: JSON.stringify(data),
+  }));
+  assert.equal((await submit({ ...values, salePrice: 1.111 })).status, 400);
+  assert.equal((await submit(values)).status, 201);
+  assert.equal(products[0].status, "active");
+  assert.equal((await submit({ ...values, keys: [randomUUID(), ...values.keys] })).status, 409);
+  assert.equal(products.length, 1);
+  assert.equal(keys.length, 2);
+  assert.equal((await submit({ ...values, keys: [] })).status, 201);
+  assert.equal(products[1].status, "inactive");
 });

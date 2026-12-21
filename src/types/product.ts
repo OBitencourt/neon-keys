@@ -47,7 +47,7 @@ export interface Product {
 
   // Estoque
   stock?: number;
-  stockStatus?: "in_stock" | "out_of_stock";
+  stockStatus?: ProductStockStatus;
 
   // Origem do produto
   source?: ProductSource;

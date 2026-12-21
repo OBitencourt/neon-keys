@@ -1,3 +1,5 @@
+import Link from "next/link";
+import { GameImage } from "@/src/components/gameImage";
 import Image from "next/image";
 import { notFound } from "next/navigation";
 import { getProductById } from "@/src/lib/products";
@@ -34,9 +36,9 @@ export default async function ProductPage({
       <div className="max-w-350 mx-auto px-6 py-10">
         {/* Breadcrumbs */}
         <div className="text-sm text-neon-gray/70 mb-8 flex items-center gap-2">
-          <span>Home</span>
+          <Link href="/">Home</Link>
           &gt;
-          <span>Shop</span>
+          <Link href="/shop">Shop</Link>
           &gt;
           <span>{product.genre}</span>
           &gt;
@@ -47,7 +49,7 @@ export default async function ProductPage({
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-10 items-start">
           {/* Imagens */}
-          <div className="lg:col-span-4 flex flex-col gap-3 lg:gap-4">
+          <div className="lg:col-span-4 min-w-0 flex flex-col gap-3 lg:gap-4">
             <div className="relative w-full aspect-4/3 sm:aspect-4/5 rounded-2xl p-[1.5px] bg-neon-gradient shadow-[0_0_30px_rgba(249,11,163,0.15)]">
               <div className="relative w-full h-full rounded-[15px] bg-zinc-950">
                 {discount !== null && (
@@ -56,37 +58,31 @@ export default async function ProductPage({
                   </span>
                 )}
 
-                <Image
-                  src={
-                    product.image ||
-                    "/crimson-desert-placeholder.jpg"
-                  }
-                  alt={product.name}
-                  fill
-                  sizes="(max-width: 1024px) 100vw, 400px"
-                  priority
-                  className="object-cover"
-                />
+                {product.image ? (
+                  <GameImage src={product.image} alt={product.name} fill sizes="(max-width: 1024px) 100vw, 400px"
+                    priority className="rounded-[15px] object-cover" />
+                ) : <p className="grid h-full place-items-center text-neon-gray">Artwork unavailable</p>}
               </div>
             </div>
 
             {/* Imagens adicionais vindas do MongoDB */}
             {product.gallery && product.gallery.length > 0 && (
-              <div className="relative hidden sm:flex items-center gap-2 p-[1.5px] rounded-2xl bg-neon-gradient">
+              <div className="relative flex items-center gap-2 p-[1.5px] rounded-2xl bg-neon-gradient">
                 <div className="w-full bg-black rounded-[15px] p-2.5 flex items-center gap-2.5 overflow-x-auto">
                   {product.gallery.map((url: string) => (
-                    <div
+                    <a
+                      href={url} target="_blank" rel="noopener noreferrer"
                       key={url}
                       className="relative w-20 h-14 shrink-0 rounded-lg overflow-hidden border border-zinc-800"
                     >
-                      <Image
+                      <GameImage
                         src={url}
                         alt={`Additional image of ${product.name}`}
                         fill
                         sizes="80px"
                         className="object-cover"
                       />
-                    </div>
+                    </a>
                   ))}
                 </div>
               </div>
@@ -94,31 +90,20 @@ export default async function ProductPage({
           </div>
 
           {/* Informações do produto */}
-          <div className="lg:col-span-7 flex flex-col gap-6">
+          <div className="lg:col-span-7 min-w-0 wrap-anywhere flex flex-col gap-6">
             <div className="flex flex-col gap-3 sm:gap-2">
               <h1 className="text-2xl sm:text-4xl md:text-5xl font-gabarito font-regular text-white leading-tight">
                 {product.name}
               </h1>
 
               <p className="text-neon-pink font-semibold text-sm sm:text-base -mt-1 sm:-mt-2">
-                {product.region}
+                {product.platform} · {product.type} key · {product.region}
               </p>
 
               {/* Avaliações */}
               {product.reviewsCount > 0 && (
                 <div className="flex items-center gap-2 text-neon-pink">
-                  <div className="flex items-center gap-0.5">
-                    {[1, 2, 3, 4, 5].map((star) => (
-                      <Image
-                        key={star}
-                        src="/gradient-star.svg"
-                        alt="Star"
-                        width={30}
-                        height={30}
-                        className="sm:w-6 sm:h-6"
-                      />
-                    ))}
-                  </div>
+                  <span>{product.rating}/5</span>
 
                   <span className="text-white text-sm sm:text-md">
                     ({product.reviewsCount} reviews)
@@ -130,7 +115,7 @@ export default async function ProductPage({
             {/* Preço */}
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-4 py-1">
               <div className="flex flex-col">
-                {product.originalPrice && (
+                {discount !== null && product.originalPrice && (
                   <span className="text-neon-gray text-lg sm:text-xl tracking-tight font-medium line-through">
                     {formatPrice(product.originalPrice)}
                   </span>
@@ -156,54 +141,7 @@ export default async function ProductPage({
               )}
             </div>
 
-            {/* Quantidade e estoque */}
-            <div className="flex items-center justify-between md:justify-start gap-3 sm:gap-4">
-              <div className="flex bg-neon-gradient p-0.5 items-center rounded-lg overflow-hidden">
-                <div className="bg-zinc-950 rounded-md">
-                  <button
-                    type="button"
-                    disabled
-                    className="px-3 py-1.5 rounded-tl-sm rounded-bl-sm border-transparent border-r text-zinc-400 opacity-50"
-                  >
-                    -
-                  </button>
-
-                  <span className="px-4 py-1.5 text-white font-semibold text-sm">
-                    1
-                  </span>
-
-                  <button
-                    type="button"
-                    disabled
-                    className="px-3 py-1.5 rounded-tr-sm rounded-br-sm border-transparent border-l text-zinc-400 opacity-50"
-                  >
-                    +
-                  </button>
-                </div>
-              </div>
-
-              <span className="text-zinc-400 text-xs w-40 sm:text-sm">
-                {product.stockStatus}
-              </span>
-            </div>
-
-            {/* Carrinho e favoritos */}
-            <div className="flex gap-3 sm:gap-4">
-              <AddToCartButton product={product} />
-
-              <button
-                type="button"
-                className="p-4 sm:p-5 rounded-xl border border-neon-pink/40 bg-zinc-950 text-neon-pink hover:bg-neon-pink/10 hover:text-white transition-all"
-              >
-                <Image
-                  src="/gradient-heart.svg"
-                  alt="Add to Wishlist"
-                  width={20}
-                  height={20}
-                  className="sm:w-6 sm:h-6"
-                />
-              </button>
-            </div>
+            <AddToCartButton product={product} />
 
             {/* Entrega digital */}
             <div className="bg-neon-gradient p-[1.5px] rounded-xl shadow-[0_0_15px_rgba(249,11,163,0.2)]">
@@ -251,7 +189,7 @@ export default async function ProductPage({
               <div className="h-0.5 bg-linear-to-r from-neon-pink/90 via-neon-pink/90 to-black w-20 md:w-50 rounded-full mb-4" />
 
               <p className="text-zinc-400 text-sm leading-relaxed whitespace-pre-line">
-                {product.description}
+                {product.description || "No description available."}
               </p>
             </div>
           </div>
@@ -276,6 +214,9 @@ export default async function ProductPage({
                 </h2>
 
                 <div className="grid grid-cols-2 gap-3 text-zinc-300 text-sm">
+                  {!product.allowedCountries.length && (
+                    <p className="col-span-2">{product.region === "GLOBAL" ? "Worldwide" : product.region} · Check exclusions below.</p>
+                  )}
                   {product.allowedCountries.map((country: string) => (
                     <div
                       key={country}
@@ -305,6 +246,9 @@ export default async function ProductPage({
                   shipped. Check the activation restrictions
                   before purchasing.
                 </p>
+                {product.excludedCountries.length > 0 && (
+                  <p className="mt-2 text-sm text-neon-gray">Excluded countries · {product.excludedCountries.join(", ")}</p>
+                )}
               </div>
             </div>
           </div>

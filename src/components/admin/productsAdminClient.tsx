@@ -183,6 +183,7 @@ export default function ProductsAdminClient({ products }: Props) {
   async function handleCreate(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
 
+    if (loading) return;
     setPendingRegionReviewId(null);
     setLoading(true);
     setMessage("");
@@ -282,7 +283,6 @@ export default function ProductsAdminClient({ products }: Props) {
 
       setMessage(err instanceof Error ? err.message : "Erro inesperado");
 
-      // Atualiza também em caso de cadastro parcial.
       router.refresh();
     } finally {
       setLoading(false);
@@ -370,7 +370,7 @@ export default function ProductsAdminClient({ products }: Props) {
   async function handleRestock(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
 
-    if (!currentSelectedId) return;
+    if (!currentSelectedId || loading) return;
 
     setLoading(true);
     setMessage("");
@@ -431,7 +431,7 @@ export default function ProductsAdminClient({ products }: Props) {
         }
       }
 
-      setMessage(`${result.added} chave(s) adicionada(s) ao estoque!${enebaFeedback}`);
+      setMessage(`${result.added} chave(s) adicionada(s). O estado de ativação não foi alterado.${enebaFeedback}`);
 
       setRestockKeys("");
 

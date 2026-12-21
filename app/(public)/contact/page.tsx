@@ -6,26 +6,15 @@ import WhyChooseUs from "@/src/sections/main/whychooseus";
 
 const quickFacts = [
   { icon: "/gradient-email.svg", label: "Email Us", value: "support@neon-keys.com", isEmail: true },
-  { icon: "/gradient-clock.svg", label: "Response Time", value: "24h or less" },
-  { icon: "/gradient-headset.svg", label: "Live Support", value: "24/7 Available" },
+
 ];
 
 const contactCards = [
   {
     icon: "/gradient-email-2.svg",
     title: "Email Support",
-    description: "We usually reply within 24 hours.",
-  },
-  {
-    icon: "/gradient-headset.svg",
-    title: "Live Chat",
-    description: "Available 24/7 on our website. Get instant help from our team.",
-  },
-  {
-    icon: "/gradient-discord.svg",
-    title: "Discord Community",
-    description: "Join our Discord server and get help from our community.",
-    cta: "JOIN DISCORD",
+    description: "Include your order reference when contacting us.",
+    email: "support@neon-keys.com",
   },
   {
     icon: "/gradient-region.svg",
@@ -178,14 +167,7 @@ export default function ContactPage() {
                         {card.email}
                       </a>
                     )}
-                    {card.cta && (
-                      <div className="bg-neon-gradient inline-block rounded-xl p-[1.5px] mt-3">
-                        <button className="flex items-center gap-3 bg-black text-neon-white text-sm font-bold tracking-wide rounded-xl px-4 py-2 hover:bg-neon-white/5 transition-colors">
-                          {card.cta} 
-                          <Image src="/white-arrow-right.svg" alt="Seta" width={16} height={20} />
-                        </button>
-                      </div>
-                    )}
+
                   </div>
                 </div>
               </div>

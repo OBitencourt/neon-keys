@@ -5,8 +5,7 @@ import { Types } from "mongoose";
 import { connectDB } from "@/src/lib/mongodb";
 
 import { ProductModel } from "@/src/models/product";
-import { ProductKeyModel } from "@/src/models/productKey";
-import { SupplierOfferModel } from "@/src/models/supplierOffer";
+import { availableQuantities } from "@/src/lib/inventory/availability";
 
 import type { Product, GameGenre } from "@/src/types/product";
 
@@ -30,16 +29,6 @@ type ProductRow = {
   steamAppId?: number | null;
 };
 
-type OfferRow = {
-  productId: Types.ObjectId;
-  availableQuantity?: number | null;
-};
-
-type KeyStockRow = {
-  _id: Types.ObjectId;
-  quantity: number;
-};
-
 // Transforma o documento do MongoDB no Product do frontend.
 function present(row: ProductRow, quantity: number): Product {
   return {
@@ -49,17 +38,18 @@ function present(row: ProductRow, quantity: number): Product {
     // Images
     image: row.image && row.image !== "/" ? row.image : "",
     heroImage: row.heroImage ?? "",
-    gallery: row.gallery ?? [],
+    gallery: [...new Set(row.gallery ?? [])].filter((url) =>
+      url.startsWith("https://") || (url.startsWith("/") && !url.startsWith("//"))),
 
     // Game information
     platform: row.platform,
     genre: row.genre,
-    type: "Key",
+    type: "Game",
     steamAppId: row.steamAppId ?? null,
 
     // Pricing
     price: row.salePrice,
-    originalPrice: row.originalPrice,
+    originalPrice: row.originalPrice && row.originalPrice > row.salePrice ? row.originalPrice : undefined,
 
     // Region restrictions
     region: row.region,
@@ -84,59 +74,22 @@ function present(row: ProductRow, quantity: number): Product {
   };
 }
 
-// Calcula o estoque conforme a origem de cada produto.
-async function getStockQuantities(
-  products: ProductRow[],
-): Promise<Map<string, number>> {
-  const quantities = new Map<string, number>();
+// O checkout só reserva chaves próprias. Manter fornecedores visíveis sem prometer stock.
+function getStockQuantities(products: ProductRow[]) {
+  return availableQuantities(products.filter((row) => row.source === "manual").map((row) => row._id));
+}
 
-  const manualIds = products
-    .filter((product) => product.source === "manual")
-    .map((product) => product._id);
-
-  const supplierIds = products
-    .filter((product) => product.source !== "manual")
-    .map((product) => product._id);
-
-  // Estoque próprio: conta as chaves disponíveis.
-  const keyStock = (await ProductKeyModel.aggregate([
-    {
-      $match: {
-        productId: { $in: manualIds },
-        status: "available",
-      },
-    },
-    {
-      $group: {
-        _id: "$productId",
-        quantity: { $sum: 1 },
-      },
-    },
-  ])) as KeyStockRow[];
-
-  for (const item of keyStock) {
-    quantities.set(item._id.toString(), item.quantity);
-  }
-
-  // Fornecedores externos: soma suas ofertas disponíveis.
-  const offers = (await SupplierOfferModel.find({
-    productId: { $in: supplierIds },
-    status: "available",
-    currency: "EUR",
-  })
-    .select("productId availableQuantity")
-    .lean()) as unknown as OfferRow[];
-
-  for (const offer of offers) {
-    const id = offer.productId.toString();
-
-    quantities.set(
-      id,
-      (quantities.get(id) ?? 0) + (offer.availableQuantity ?? 0),
-    );
-  }
-
-  return quantities;
+export async function getCartProducts(ids: string[]) {
+  await connectDB();
+  const products: ProductRow[] = await ProductModel.find({
+    _id: { $in: ids }, type: "Game", status: "active", source: "manual",
+  }).select("name platform region source salePrice originalPrice image genre").lean();
+  const quantities = await getStockQuantities(products);
+  return products.map((row) => {
+    const { id, name, platform, region, image, price, originalPrice, stock, stockStatus, source } =
+      present(row, quantities.get(String(row._id)) ?? 0);
+    return { id, name, platform, region, image, price, originalPrice, stock, stockStatus, source };
+  });
 }
 
 // Busca todos os produtos ativos.
@@ -147,6 +100,8 @@ export async function getProducts(): Promise<Product[]> {
     type: "Game",
     status: "active",
   })
+    .select("name platform region source salePrice originalPrice image genre heroImage gallery " +
+      "description steamAppId allowedCountries excludedCountries rating reviewsCount")
     .sort({ createdAt: -1 })
     .lean()) as unknown as ProductRow[];
 

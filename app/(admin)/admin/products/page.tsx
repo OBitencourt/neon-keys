@@ -1,8 +1,10 @@
+import { getAdminAccess } from "@/src/lib/admin/acess";
+import { notFound } from "next/navigation";
 import { Types } from "mongoose";
 
 import { connectDB } from "@/src/lib/mongodb";
 import { ProductModel } from "@/src/models/product";
-import { ProductKeyModel } from "@/src/models/productKey";
+import { availableQuantities } from "@/src/lib/inventory/availability";
 
 import ProductsAdminClient from "@/src/components/admin/productsAdminClient";
 
@@ -17,12 +19,8 @@ type ProductRow = {
   status: string;
 };
 
-type StockRow = {
-  _id: Types.ObjectId;
-  quantity: number;
-};
-
 export default async function AdminProductsPage() {
+  if (!(await getAdminAccess()).isAdmin) notFound();
   await connectDB();
 
   const products = (await ProductModel.find({
@@ -32,27 +30,7 @@ export default async function AdminProductsPage() {
     .sort({ createdAt: -1 })
     .lean()) as unknown as ProductRow[];
 
-  const stock = (await ProductKeyModel.aggregate([
-    {
-      $match: {
-        productId: { $in: products.map((p) => p._id) },
-        status: "available",
-      },
-    },
-    {
-      $group: {
-        _id: "$productId",
-        quantity: { $sum: 1 },
-      },
-    },
-  ])) as StockRow[];
-
-  const quantities = new Map(
-    stock.map((item) => [
-      item._id.toString(),
-      item.quantity,
-    ]),
-  );
+  const quantities = await availableQuantities(products.map((product) => product._id));
 
   const summary = products.map((product) => ({
     id: product._id.toString(),

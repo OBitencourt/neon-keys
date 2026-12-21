@@ -4,7 +4,9 @@ import { Types } from "mongoose";
 import { getAdminAccess } from "@/src/lib/admin/acess";
 import { connectDB } from "@/src/lib/mongodb";
 import { ProductModel } from "@/src/models/product";
-import { addKey } from "@/src/lib/inventory/addKey";
+import { ProductKeyModel } from "@/src/models/productKey";
+import { inventoryTransaction } from "@/src/lib/inventory/reservations";
+import { insertProductKeys } from "@/src/lib/inventory/addKey";
 import { addKeysSchema } from "@/src/schemas/adminProducts";
 
 interface RouteContext {
@@ -46,54 +48,21 @@ export async function POST(
     );
   }
 
-  await connectDB();
-
-  const product = await ProductModel.findOne({
-    _id: id,
-    source: "manual",
-  });
-
-  if (!product) {
-    return NextResponse.json(
-      { error: "Produto não encontrado" },
-      { status: 404 },
-    );
-  }
-
-  let added = 0;
-
   try {
-    for (const key of parsed.data.keys) {
-      await addKey({
-        productId: id,
-        key,
-      });
-
-      added++;
-    }
-
-    await ProductModel.updateOne(
-      { _id: id },
-      { $set: { status: "active" } },
-    );
-
-    return NextResponse.json({
-      success: true,
-      added,
-      message: `${added} chave(s) adicionada(s) com sucesso`,
+    await connectDB();
+    await ProductKeyModel.init();
+    const found = await inventoryTransaction(async (session) => {
+      const product = await ProductModel.exists({ _id: id, source: "manual" }).session(session);
+      if (!product) return false;
+      await insertProductKeys(id, parsed.data.keys, session);
+      return true;
     });
+    if (!found) return NextResponse.json({ error: "Produto não encontrado" }, { status: 404 });
+    return NextResponse.json({ success: true, added: parsed.data.keys.length });
   } catch (error) {
-    console.error("Error adding product keys");
-
-    return NextResponse.json(
-      {
-        error:
-          error instanceof Error && error.message === "This key is already registered"
-            ? "This key is already registered"
-            : "Erro ao adicionar chaves",
-        added,
-      },
-      { status: 409 },
-    );
+    if (error && typeof error === "object" && "code" in error && error.code === 11000) {
+      return NextResponse.json({ error: "Uma das chaves já está registada." }, { status: 409 });
+    }
+    return NextResponse.json({ error: "Erro ao adicionar chaves" }, { status: 500 });
   }
 }

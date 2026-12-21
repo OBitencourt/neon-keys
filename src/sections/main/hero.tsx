@@ -1,10 +1,12 @@
 "use client";
 
+import { GameImage } from "@/src/components/gameImage";
 import Image from "next/image";
 import Link from "next/link";
 import useEmblaCarousel from "embla-carousel-react";
 import Autoplay from "embla-carousel-autoplay";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import { stockLabel } from "@/src/utils/availability";
 import type { Product } from "../../types/product";
 import { formatPrice, getDiscountPercent } from "../../utils/priceFunctions";
 import { getProductUrl } from "../../utils/slug";
@@ -66,6 +68,7 @@ export default function HeroSection({ products }: { products: Product[] }) {
         </div>
       </div>
 
+      {heroProducts.length > 1 && <>
       {/* Seta anterior */}
       <div className="bg-neon-gradient absolute left-1 top-1/2 z-10 -translate-y-1/2 rounded-full p-0.5 sm:left-4 lg:left-20">
         <button
@@ -99,6 +102,7 @@ export default function HeroSection({ products }: { products: Product[] }) {
           />
         </button>
       </div>
+      </>}
     </div>
   );
 }
@@ -133,12 +137,11 @@ function HeroSlide({
       }`}
     >
       {bannerImage ? (
-        <Image
+        <GameImage
           src={bannerImage}
           alt={product.name}
           fill
           priority={isActive}
-          quality={85}
           sizes="(max-width: 640px) 88vw, (max-width: 1024px) 75vw, 65vw"
           className="rounded-2xl object-cover object-center"
         />
@@ -182,7 +185,7 @@ function HeroSlide({
           </div>
 
           <div className="hidden px-3 py-1.5 text-sm font-semibold sm:block">
-            {(reviewsCount / 1000).toFixed(1)}K avaliações
+            {reviewsCount} reviews
           </div>
         </div>
       )}
@@ -199,7 +202,7 @@ function HeroSlide({
 
         {/* Alterações aplicadas no container dos botões/preço */}
         <div className="mt-3 flex items-center justify-between gap-2 sm:mt-2 sm:gap-4">
-          <span className="bg-neon-gradient shrink-0 flex items-center justify-center gap-2 rounded-md px-3 py-2 text-xs font-medium text-neon-white whitespace-nowrap transition-opacity hover:opacity-90 sm:gap-6 sm:px-6 sm:py-3 sm:text-lg">
+          <span className="bg-neon-gradient flex items-center justify-center gap-2 rounded-md px-2 py-2 text-xs font-medium text-neon-white whitespace-nowrap transition-opacity hover:opacity-90 sm:gap-3 sm:px-4 sm:py-3 sm:text-base">
             <Image
               src="/shopping-cart-white.svg"
               alt="Carrinho de compras"
@@ -207,11 +210,11 @@ function HeroSlide({
               height={24}
               className="h-4 w-4 shrink-0 sm:h-6 sm:w-6"
             />
-            <span>Comprar Agora</span>
+            <span>{stockLabel(product)}</span>
           </span>
 
           <div className="shrink-0 text-right">
-            {originalPrice && (
+            {discount !== null && originalPrice && (
               <span className="block text-xs text-neon-gray line-through sm:text-lg">
                 {formatPrice(originalPrice)}
               </span>

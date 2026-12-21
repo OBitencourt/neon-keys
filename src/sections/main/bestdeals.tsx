@@ -23,9 +23,7 @@ export default function BestDeals({ products, limit = 5 }: BestDealsProps) {
     // Produtos com desconto, ordenados do maior para o menor
     const discountedProducts = [...products]
       .filter(
-        (product) =>
-          product.originalPrice != null &&
-          product.originalPrice > product.price,
+        (product) => getDiscountPercent(product.price, product.originalPrice) !== null,
       )
       .sort((a, b) => {
         const discountA = getDiscountPercent(a.price, a.originalPrice) ?? 0;
@@ -35,19 +33,7 @@ export default function BestDeals({ products, limit = 5 }: BestDealsProps) {
         return discountB - discountA;
       });
 
-    // Completar com outros produtos, sem repetir
-    const discountedIds = new Set(
-      discountedProducts.map((product) => product.id),
-    );
-
-    const remainingProducts = products.filter(
-      (product) => !discountedIds.has(product.id),
-    );
-
-    return [...discountedProducts, ...remainingProducts].slice(
-      0,
-      Math.max(5, limit),
-    );
+    return discountedProducts.slice(0, limit);
   }, [products, limit]);
 
   if (deals.length === 0) return null;

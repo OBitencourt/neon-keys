@@ -1,4 +1,5 @@
-import type { GameGenre } from "../types/product";
+import type { GameGenre, Product } from "../types/product";
+import { getDiscountPercent } from "./priceFunctions";
 
 export interface ShopFilterState {
   category: string;
@@ -7,40 +8,50 @@ export interface ShopFilterState {
   priceRange: [number, number];
 }
 
-export const defaultFilters: ShopFilterState = {
-  category: "All Products",
-  genres: [],
-  platforms: [],
-  priceRange: [0, 500],
-};
+function counts<T extends string>(labels: T[]) {
+  const values = new Map<T, number>();
+  for (const label of labels) values.set(label, (values.get(label) ?? 0) + 1);
+  return Array.from(values, ([label, count]) => ({ label, count }));
+}
 
-export const PRICE_MIN = 0;
-export const PRICE_MAX = 500;
+export function shopOptions(products: Product[]) {
+  const platformOptions = counts(products.map((product) => product.platform));
+  const genreOptions = counts(products.map((product) => product.genre));
+  const categoryOptions = [
+    { label: "All Products", count: products.length },
+    ...platformOptions.map(({ label, count }) => ({
+      label: label.endsWith(" Games") ? label : label + " Games", count,
+    })),
+  ];
+  const maximum = products.reduce((max, product) => Math.max(max, Math.ceil(product.price)), 1);
+  return { categoryOptions, genreOptions, platformOptions, maximum };
+}
 
-export const categoryOptions = [
-  { label: "All Products", count: 120 },
-  { label: "Steam Games", count: 62 },
-  { label: "Epic Games", count: 18 },
-  { label: "Xbox Games", count: 16 },
-  { label: "Playstation Games", count: 12 },
-  { label: "Gift Cards", count: 12 },
-];
+export function initialFilters(maximum: number, genre?: string, platform?: string): ShopFilterState {
+  return {
+    category: "All Products",
+    genres: genre ? [genre as GameGenre] : [],
+    platforms: platform ? [platform] : [],
+    priceRange: [0, maximum],
+  };
+}
 
-export const genreOptions: { label: GameGenre; count: number }[] = [
-  { label: "Action", count: 28 },
-  { label: "Adventure", count: 17 },
-  { label: "RPG", count: 20 },
-  { label: "Racing", count: 9 },
-  { label: "Simulation", count: 11 },
-  { label: "Sports", count: 7 },
-  { label: "Strategy", count: 8 },
-  { label: "Other", count: 20 },
-];
-
-export const platformOptions = [
-  { label: "Steam", count: 62 },
-  { label: "Epic Games", count: 18 },
-  { label: "Xbox", count: 16 },
-  { label: "Playstation", count: 12 },
-  { label: "Other", count: 12 },
-];
+export function shopResults(products: Product[], filters: ShopFilterState, sort: string, search: string) {
+  const query = search.trim().toLowerCase();
+  const result = products.filter((p) => {
+    const category = p.platform.endsWith(" Games") ? p.platform : p.platform + " Games";
+    return (filters.category === "All Products" || filters.category === category) &&
+      (!filters.genres.length || filters.genres.includes(p.genre)) &&
+      (!filters.platforms.length || filters.platforms.includes(p.platform)) &&
+      p.price >= filters.priceRange[0] && p.price <= filters.priceRange[1] &&
+      p.name.toLowerCase().includes(query);
+  });
+  const discount = (p: Product) => getDiscountPercent(p.price, p.originalPrice) ?? 0;
+  switch (sort) {
+    case "price-asc": return result.sort((a, b) => a.price - b.price);
+    case "price-desc": return result.sort((a, b) => b.price - a.price);
+    case "name-asc": return result.sort((a, b) => a.name.localeCompare(b.name));
+    case "discount": return result.sort((a, b) => discount(b) - discount(a));
+    default: return result;
+  }
+}

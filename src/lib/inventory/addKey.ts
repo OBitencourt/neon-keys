@@ -1,6 +1,6 @@
 import "server-only";
 
-import { Types } from "mongoose";
+import { Types, type ClientSession } from "mongoose";
 import { connectDB } from "@/src/lib/mongodb";
 
 import { ProductModel } from "@/src/models/product";
@@ -10,6 +10,17 @@ import {
   encryptKey,
   getKeyFingerprint,
 } from "./encryption";
+
+export async function insertProductKeys(productId: string, keys: string[], session: ClientSession) {
+  if (!keys.length) return;
+  const documents = keys.map((value) => ({
+    productId,
+    encryptedKey: encryptKey(value.trim()),
+    fingerprint: getKeyFingerprint(value.trim()),
+    status: "available",
+  }));
+  await ProductKeyModel.insertMany(documents, { session, ordered: true });
+}
 
 interface AddKeyInput {
   productId: string;

@@ -1,64 +1,79 @@
 "use client";
 
+import { GameImage } from "@/src/components/gameImage";
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect } from "react";
-import { MAX_QUANTITY, useCart, useCartStore } from "@/src/context/cartContext";
+import { useAvailability } from "@/src/context/useAvailability";
+import { AvailabilityNotice } from "./availabilityNotice";
+import { quantityLimit, stockIssue } from "@/src/utils/availability";
+import { useEffect, useRef } from "react";
+import { useCart, useCartStore } from "@/src/context/cartContext";
 import { formatPrice } from "@/src/utils/priceFunctions";
 
 export default function MiniCart() {
-  const {
-    items,
-    itemCount,
-    subtotal,
-    isOpen,
-    closeCart,
-    removeItem,
-    updateQuantity,
-  } = useCart();
+  const { isOpen, closeCart } = useCart();
+
+  const closeButton = useRef<HTMLButtonElement>(null);
 
   // Carrega o carrinho do localStorage uma vez
   useEffect(() => {
-    useCartStore.persist.rehydrate();
+    if (!useCartStore.persist.hasHydrated()) void useCartStore.persist.rehydrate();
   }, []);
 
   // Trava o scroll e fecha com Esc enquanto está aberto
   useEffect(() => {
     if (!isOpen) return;
 
+    const previous = document.activeElement;
+    const dialog = closeButton.current?.closest("aside");
+    closeButton.current?.focus();
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
 
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") closeCart();
+      if (e.key !== "Tab" || !dialog) return;
+      const controls = dialog.querySelectorAll<HTMLElement>("button:not(:disabled), a[href]");
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
     }
     window.addEventListener("keydown", onKeyDown);
 
     return () => {
       document.body.style.overflow = previousOverflow;
+      if (previous instanceof HTMLElement) previous.focus();
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [isOpen, closeCart]);
 
+  if (!isOpen) return null;
+  return <OpenCart closeButton={closeButton} />;
+}
+
+function OpenCart({ closeButton }: { closeButton: React.RefObject<HTMLButtonElement | null> }) {
+  const { items, itemCount, subtotal, closeCart, removeItem, updateQuantity } = useCart();
+  const check = useAvailability();
   return (
     <div
-      className={`fixed inset-0 z-60 ${isOpen ? "" : "pointer-events-none"}`}
-      aria-hidden={!isOpen}
+      className="fixed inset-0 z-60"
     >
       <div
         onClick={closeCart}
-        className={`absolute inset-0 bg-black/70 backdrop-blur-sm transition-opacity duration-300 ${
-          isOpen ? "opacity-100" : "opacity-0"
-        }`}
+        className="absolute inset-0 bg-black/70 backdrop-blur-sm"
       />
 
       <aside
         role="dialog"
         aria-modal="true"
         aria-label="Shopping bag"
-        className={`absolute right-0.5 top-0 h-full w-full max-w-md bg-neon-gradient p-[1.5px] transition-transform duration-300 ${
-          isOpen ? "translate-x-0" : "translate-x-full"
-        }`}
+        className="absolute right-0 top-0 h-full w-full max-w-md bg-neon-gradient p-[1.5px]"
       >
         <div className="flex h-full flex-col bg-black">
           <div className="flex items-center justify-between border-b border-neon-white/10 px-5 py-4">
@@ -71,7 +86,8 @@ export default function MiniCart() {
             <button
               type="button"
               onClick={closeCart}
-              aria-label="Fechar carrinho"
+              ref={closeButton}
+              aria-label="Close cart"
               className="flex h-9 w-9 items-center justify-center rounded-full text-2xl text-neon-white/70 transition-colors hover:bg-neon-white/10 hover:text-neon-white"
             >
               ×
@@ -101,7 +117,7 @@ export default function MiniCart() {
                   <li key={product.id} className="flex gap-4 py-4">
                     <div className="relative h-20 w-20 shrink-0 overflow-hidden rounded-lg border border-neon-gray/30 bg-neon-gray/10">
                       {product.image ? (
-                        <Image
+                        <GameImage
                           src={product.image}
                           alt={product.name}
                           fill
@@ -111,7 +127,7 @@ export default function MiniCart() {
                       ) : (
                         <div className="flex h-full w-full items-center justify-center">
                           <Image
-                            src="/image-placeholder-icon.svg"
+                            src="/header-bag-icon.svg"
                             alt=""
                             width={24}
                             height={24}
@@ -139,12 +155,14 @@ export default function MiniCart() {
                         {product.platform}
                       </p>
 
+                      {check.checked && <p className="text-sm text-red-400">{stockIssue({ product, quantity })}</p>}
                       <div className="mt-auto flex items-center justify-between pt-2">
                         <div className="flex items-center rounded-md border border-neon-gray/40">
                           <button
                             type="button"
                             onClick={() => updateQuantity(product.id, quantity - 1)}
-                            aria-label="Diminuir quantidade"
+                            disabled={quantity <= 1}
+                            aria-label="Decrease quantity"
                             className="px-2.5 py-1 text-neon-white/80 transition-colors hover:bg-neon-white/10"
                           >
                             −
@@ -155,7 +173,7 @@ export default function MiniCart() {
                           <button
                             type="button"
                             onClick={() => updateQuantity(product.id, quantity + 1)}
-                            disabled={quantity >= MAX_QUANTITY}
+                            disabled={!check.checked || quantity >= quantityLimit(product)}
                             aria-label="Aumentar quantidade"
                             className="px-2.5 py-1 text-neon-white/80 transition-colors hover:bg-neon-white/10 disabled:opacity-30"
                           >
@@ -180,6 +198,7 @@ export default function MiniCart() {
                   </span>
                 </div>
 
+                <AvailabilityNotice check={check} />
                 <div className="grid grid-cols-2 gap-3">
                   <Link
                     href="/cart"
@@ -191,13 +210,13 @@ export default function MiniCart() {
                     </span>
                   </Link>
 
-                  <Link
+                  {check.valid ? <Link
                     href="/checkout"
                     onClick={closeCart}
                     className="flex items-center justify-center rounded-lg bg-neon-gradient px-4 py-3 text-sm font-bold text-neon-white transition-opacity hover:opacity-90"
                   >
                     CHECKOUT
-                  </Link>
+                  </Link> : <button disabled className="rounded-lg bg-neon-gradient text-sm font-bold opacity-50">CHECKOUT</button>}
                 </div>
 
                 <button

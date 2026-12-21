@@ -98,12 +98,12 @@ export const ProfileSidebar = ({ name, email, image }: ProfileSidebarProps) => {
             </p>
 
             <Link
-              href="/support"
+              href="/contact"
               className="mt-3 flex w-full items-center justify-center gap-3 rounded-lg bg-neon-gradient p-[1.5px]"
             >
               <span className="flex w-full items-center justify-center gap-3 rounded-lg bg-black px-4 py-3 text-sm font-semibold text-neon-white transition-opacity hover:opacity-50">
                 <Image src="/pink-headset.svg" alt="" width={19} height={19} />
-                OPEN TICKET
+                CONTACT US
               </span>
             </Link>
           </div>

@@ -1,16 +1,25 @@
 "use client";
 
-import { useContext, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useState } from "react";
 import { CheckoutAccount } from "@/src/components/checkout/account";
 import { PaymentForm } from "@/src/components/checkout/paymentForm";
 import type { CartItem } from "@/src/types/cart";
+import { GameImage } from "@/src/components/gameImage";
+import { useAvailability } from "@/src/context/useAvailability";
+import { cartSignature } from "@/src/utils/availability";
 import Link from "next/link";
 
 import { useCart } from "@/src/context/cartContext";
 import { formatPrice } from "@/src/utils/priceFunctions";
 
 export default function CheckoutPage() {
-  const { items, hydrated } = useCart();
+  const { items, hydrated, completePurchase } = useCart();
+  const [completed, setCompleted] = useState(false);
+  const cartKey = cartSignature(items);
+  const onCompleted = useCallback(() => {
+    setCompleted(true);
+    completePurchase(cartKey);
+  }, [cartKey, completePurchase]);
 
   // O regresso da autenticação adicional nunca confirma o pagamento.
   useEffect(() => {
@@ -20,6 +29,16 @@ export default function CheckoutPage() {
   }, []);
 
   if (!hydrated) return <main className="min-h-screen bg-black p-8 text-neon-white">Loading cart…</main>;
+
+  if (completed) {
+    return (
+      <main className="min-h-screen bg-black p-8 text-center text-neon-white">
+        <p role="status">Payment confirmed. Your test keys are ready in My Games.</p>
+        <Link className="mt-4 inline-block text-neon-pink" href="/profile/mygames">My Games</Link>
+        <Link className="ml-4 text-sm" href="/shop">Start another purchase</Link>
+      </main>
+    );
+  }
 
   if (items.length === 0) {
     return (
@@ -38,11 +57,13 @@ export default function CheckoutPage() {
     );
   }
 
-  const cartKey = items.map(({ product, quantity }) => `${product.id}:${quantity}`).sort().join(",");
-  return <CheckoutCart key={cartKey} items={items} cartKey={cartKey} />;
+  return <CheckoutCart key={cartKey} items={items} cartKey={cartKey} onCompleted={onCompleted} />;
 }
 
-function CheckoutCart({ items, cartKey }: { items: CartItem[]; cartKey: string }) {
+function CheckoutCart({ items, cartKey, onCompleted }: {
+  items: CartItem[]; cartKey: string; onCompleted: () => void;
+}) {
+  const availability = useAvailability();
   const account = useContext(CheckoutAccount);
   const [email, setEmail] = useState(account.email);
   const [billing, setBilling] = useState({
@@ -103,9 +124,11 @@ function CheckoutCart({ items, cartKey }: { items: CartItem[]; cartKey: string }
         </p>
       </div>
 
-      <div className="max-w-380 mx-auto grid grid-cols-1 lg:grid-cols-[1fr_380px] gap-8 items-start">
+      <div className="max-w-380 mx-auto grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_380px] gap-8 items-start">
         <PaymentForm
           storageKey={`neonkeys:checkout:${account.id}:${cartKey}`}
+          availability={availability}
+          onCompleted={onCompleted}
           lines={lines}
           amount={total}
           email={email}
@@ -241,15 +264,13 @@ function CheckoutCart({ items, cartKey }: { items: CartItem[]; cartKey: string }
                 >
                   {/* Image placeholder */}
                   <div className="relative shrink-0 w-20 h-20 rounded-xl overflow-hidden bg-neon-gray/20 border border-neon-gray flex items-center justify-center">
-                    <span className="text-[9px] text-neon-gray">
-                      IMAGE
-                    </span>
+                    {product.image && <GameImage src={product.image} alt="" fill sizes="80px" className="object-cover" />}
                   </div>
 
                   {/* Product info */}
                   <div className="flex-1 min-w-0">
                     <div className="flex items-start justify-between gap-2">
-                      <p className="text-sm font-semibold text-neon-white truncate">
+                      <p className="min-w-0 text-sm font-semibold text-neon-white wrap-anywhere">
                         {product.name}
                       </p>
 

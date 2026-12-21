@@ -1,7 +1,7 @@
 # AGENTS.md — Neon Keys
 
 > Guia de trabalho para agentes de programação (incluindo Codex no VS Code).
-> **Revisão de 21/12/2026** · Revisão de pagamentos após a Etapa 3 na branch `testes`. Distinguir resultados locais, inspeção de código e integrações por validar. Confirmar caminhos, implementações, comandos e contratos reais antes de alterar código.
+> **Revisão de 21/12/2026** · Etapa 4.1 de stock e experiência de compra na branch `testes`. Distinguir resultados locais, inspeção de código e integrações por validar. Confirmar caminhos, implementações, comandos e contratos reais antes de alterar código.
 
 ## 1. Objetivo e prioridades
 
@@ -9,7 +9,7 @@ A **Neon Keys** é uma loja de chaves digitais de jogos. O administrador cadastr
 
 Prioridades após a auditoria e a estabilização inicial
 
-1. Validar em Preview os cenários de exceção do checkout em Test Mode, o histórico e o acesso por duas contas a My Games.
+1. Validar no Preview a disponibilidade do catálogo e do carrinho, os cenários de exceção do checkout em Test Mode, o histórico e o acesso por duas contas a My Games.
 2. Eneba: confirmar criação de anúncios, callbacks e sincronização de estoque.
 3. Preparação do lançamento: segurança, configuração dos ambientes, observabilidade e testes ponta a ponta.
 4. Melhorias estéticas e funcionalidades não essenciais apenas após estabilização do MVP.
@@ -40,6 +40,10 @@ Caminhos confirmados no repositório local
 | `src/lib/admin/acess.ts` | `getAdminAccess()` — a grafia `acess` é a que foi partilhada; não renomear sem verificar imports |
 | `src/lib/mongodb.ts` | Ligação à base de dados |
 | `src/models/product.ts` | Produto, regiões e metadados Eneba |
+| `src/lib/products.ts` e `src/lib/inventory/availability.ts` | Produtos públicos e contagem agregada das chaves elegíveis |
+| `src/context/cartContext.ts` e `src/utils/availability.ts` | Carrinho Zustand, limites e mensagens |
+| `app/api/cart/availability/route.ts` e `src/context/useAvailability.ts` | Revalidação em lote ao abrir o carrinho, o mini-carrinho e o checkout |
+| `app/(public)/shop/ShopClient.tsx` e `src/utils/shopfilters.ts` | Pesquisa, categorias, filtros, ordenação e contagens |
 | `src/models/order.ts` | Encomendas de stock próprio e compatibilidade com fornecedores |
 | `src/components/admin/productsAdminClient.tsx` | Criação, reposição e interação com a Eneba |
 | `app/(private)/checkout/layout.tsx` e `page.tsx` | Sessão, contacto, faturação e resumo |
@@ -85,6 +89,15 @@ Caminhos confirmados no repositório local
 - Cancelar ou expirar reserva devolve stock **apenas se a chave não tiver sido entregue**. Nunca repor automaticamente uma chave já revelada.
 - Um erro externo não pode fazer desaparecer produto, chave, encomenda ou reserva local; falhas e estados intermédios devem ser rastreáveis e recuperáveis.
 - Testar simultaneidade entre vendas na loja e na Eneba. A contagem `declaredStock` enviada à Eneba é uma projeção do stock; **não substitui** a reserva atómica local.
+
+### Catálogo e carrinho na Etapa 4.1
+
+- A página inicial, a Shop e o produto incluem jogos ativos mesmo quando esgotados. Contar por produto apenas chaves `available` com `deliveredAt` e `reservationItemId` nulos ou ausentes. Não guardar stock redundante. Enquanto só for possível reservar stock próprio, os produtos de fornecedor continuam visíveis sem permitir compra.
+- `POST /api/cart/availability` recebe apenas uma lista `ids` de 1 a 20 ObjectIds distintos. Faz uma leitura de jogos manuais ativos e uma agregação das chaves elegíveis quando há produtos. Resposta sem cache com os dados públicos necessários. Uma linha ausente indica indisponibilidade, sem revelar dados de produtos inativos. Uma falha de consulta bloqueia novas compras até nova validação. A consulta não reserva, não reconcilia pagamentos e não liberta stock.
+- Limitar a soma de adições a dez unidades por produto e ao stock apresentado. O carrinho não garante o preço nem a disponibilidade. Revalidar também ao recuperar o foco. Mostrar problemas junto à linha, sem alterar silenciosamente as quantidades pedidas. BUY NOW adiciona a quantidade ao carrinho atual e abre o checkout com todas as linhas.
+- Após um erro de criação com `noOrder`, atualizar a disponibilidade do lote antes de permitir outra tentativa. A reserva transacional e os preços do servidor continuam a decidir a compra. O checkout pode retomar uma tentativa identificada pelo servidor mesmo quando esta já reservou a última unidade. Só limpar um carrinho com a mesma composição após `completed` confirmado pelo servidor. Não limpar em processamento ou entrega pendente.
+- A Shop aceita `q`, `genre`, `platform` e `sort=discount`. Os filtros usam o catálogo e valores EUR. Não adicionar números de vendas, popularidade ou avaliações fictícios.
+- O cadastro e o lote inicial usam a mesma transação. Produtos novos sem chaves ficam inativos. A reposição de chaves é transacional e nunca muda a ativação. Ativar explicitamente no editor. Preservar o índice único de fingerprint e a encriptação existente. Uma edição sem transição para ativo pode ocorrer com stock zero.
 
 ### Expiração, entrega e recuperação de reservas sem `paymentOrderId`
 
@@ -211,6 +224,7 @@ Regiões conhecidas no código: `GLOBAL`, `EU`, `EEA`, `LATAM`, `NORTH_AMERICA`,
 
 ### Verificações locais
 
+- **Etapa 4.1**. Passaram os 73 testes locais (60 existentes e 13 novos), TypeScript, ESLint, build do projeto e verificação do diff. Foram medidas 14 páginas em 390, 768, 1440 e 1920 px, sem overflow horizontal da página na ronda final. Ver [relatório da Etapa 4.1](RELATORIO_ETAPA_4_1.md) para a cobertura e limites. O Chrome foi exercitado com uma cópia local de dados sintéticos e serviços simulados. A autenticação, o Payment Element, as encomendas e as respostas de chaves nessa cópia não comprovam a integração externa. O ensaio de duas contas em memória intercala os pedidos após a primeira reserva. Não simula os bloqueios do Atlas.
 - **Revisão de pagamentos de 21/12/2026**. Passaram os 60 testes, TypeScript, ESLint e build. Foi necessário acesso ao Google Fonts para o build. Os oito testes adicionais cobrem recusas, resposta antiga de criação, expiração durante autorização, cancelamento incoerente, duas faltas de stock e reenvios após reatribuição, privacidade do histórico, recuperação de entrega e renderização da tabela em memória. A revelação também recusa o lote inteiro se uma reserva pertencer a outra encomenda. Sem pagamentos externos, escrita no Atlas ou deployment nesta revisão. Falta validar a interface interativa no Preview.
 - **Preview comunicado pela equipa**. Uma compra em Stripe Test Mode foi concluída, o webhook devolveu HTTP 200 e o jogo apareceu em My Games. A consulta do checkout partilha a mesma rotina de entrega. O relato não identifica qual das duas vias concluiu a entrega e não comprova reenvios, revelação das chaves ou isolamento entre contas.
 - **Etapa 3**. Passaram TypeScript, lint, build e os 52 testes locais. O SDK Stripe foi usado para gerar e validar assinaturas sintéticas. As chamadas à API Stripe, as coleções, as transações e a concorrência foram simuladas. Cobertura de repetição e desordem, falhas de rede e de entrega, recuperação de bloqueios, proteção de stock e acesso privado. Sem pagamentos externos, escrita no Atlas ou deployment. Não inferir garantias de concorrência real a partir da simulação.
@@ -227,8 +241,8 @@ Regiões conhecidas no código: `GLOBAL`, `EU`, `EEA`, `LATAM`, `NORTH_AMERICA`,
 ### Implementação observada e pendências
 
 - **Autenticação**. Better Auth suporta email e Google no código. As rotas administrativas inspecionadas verificam `getAdminAccess()`. Rever as origens por ambiente. A edição de conta e a recuperação de palavra-passe não estão implementadas. O formulário de contacto está inativo.
-- **Loja**. Catálogo e carrinho existem. O carrinho aceita produtos esgotados e limita a quantidade sem consultar o stock. O catálogo inclui fornecedores, mas as reservas atuais exigem produtos manuais ativos.
-- **Inventário**. Reutilizar `src/lib/inventory/encryption.ts` para AES-256-GCM e deduplicação por HMAC. `src/lib/crypto.ts` usa outro formato. Não misturar nem migrar os formatos automaticamente. A expiração é transacional. O agendamento de produção ainda não está ativo. A importação em lote pode ser parcial.
+- **Loja**. Catálogo e carrinho existem. A disponibilidade é uma fotografia do stock e pode mudar até à reserva. O catálogo inclui fornecedores, mas as reservas atuais exigem produtos manuais ativos.
+- **Inventário**. Reutilizar `src/lib/inventory/encryption.ts` para AES-256-GCM e deduplicação por HMAC. `src/lib/crypto.ts` usa outro formato. Não misturar nem migrar os formatos automaticamente. A expiração é transacional. O agendamento de produção ainda não está ativo. Validar em Preview o cadastro e a reposição transacionais com duplicados, mediante autorização.
 - **Compras**. Checkout com métodos dinâmicos em Test Mode e EUR. Cupões desativados. Webhooks e entrega transacional implementados. O histórico usa as encomendas da conta em EUR, com detalhes de todas as linhas. My Games permite consultar as compras entregues e revelar chaves a pedido, sem redesign.
 - **Eneba**. Pesquisa automática, seleção, revalidação e início de anúncio desativado estão no código. Falta consultar `A_action`, recuperar operações ambíguas e sincronizar stock. O formulário ainda pode enviar um ID vazio em vez de `null`. A reposição não devolve os campos esperados para sincronização. A correspondência de várias regiões pode ser permissiva.
 - **Declared Stock**. O callback aceita apenas um anúncio em RESERVE e usa sete dias provisórios. O registo efetivo, os reenvios, a reconciliação de CANCEL e a entrega real continuam por validar.
@@ -251,6 +265,7 @@ Regiões conhecidas no código: `GLOBAL`, `EU`, `EEA`, `LATAM`, `NORTH_AMERICA`,
 - Sincronização de `declaredStock` após compras/adição/cancelamento.
 - Em Preview, reenvios reais de webhooks, concorrência, recusas, métodos assíncronos, cancelamentos junto ao prazo e carrinhos com várias unidades ou stock insuficiente.
 - Verificação no navegador do histórico e da revelação privada em *My Games* com duas contas.
+- Termos de serviço e privacidade. As ligações `/terms` e `/privacy` aguardam páginas com conteúdo aprovado. Rever antes de abrir o registo e a compra ao público.
 - Testes end-to-end integrados, hardening, prontidão de produção.
 
 **Não transformar código existente em “funcionalidade verificada” sem executá-lo e observar o resultado.**
@@ -269,4 +284,4 @@ Regiões conhecidas no código: `GLOBAL`, `EU`, `EEA`, `LATAM`, `NORTH_AMERICA`,
 
 ## 9. Próxima etapa
 
-Desenvolver incrementalmente sobre a arquitetura existente. Validar o fluxo de teste com autorização, incluindo reenvios, falhas, acesso por duas contas e recuperação de chaves. Confirmar histórico e My Games no Preview antes de retomar Declared Stock. Rever reembolsos, disputas e separação da produção antes de ativar vendas.
+Desenvolver incrementalmente sobre a arquitetura existente. Validar o fluxo de teste com autorização, incluindo reenvios, falhas, acesso por duas contas e recuperação de chaves. Confirmar stock, preços, ativação, compras com várias unidades, histórico e My Games no Preview antes de retomar Declared Stock. Rever reembolsos, disputas e separação da produção antes de ativar vendas.

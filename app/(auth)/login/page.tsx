@@ -26,14 +26,18 @@ export default function LoginPage() {
   async function onSubmit(data: LoginFormData) {
     setServerError(undefined);
     const { email, password } = data;
-    const result = await signIn.email({ email, password });
+    const result = await signIn.email({ email, password }).catch(() => null);
+    if (!result) {
+      setServerError("Could not reach the server. Please try again.");
+      return;
+    }
 
     if (result.error) {
       setServerError(result.error.message);
       return;
     }
 
-    router.push(getRedirectTarget());
+    router.replace(getRedirectTarget());
   }
 
   async function handleGoogleSignIn() {
@@ -43,12 +47,12 @@ export default function LoginPage() {
     const result = await signIn.social({
       provider: "google",
       callbackURL: getRedirectTarget(),
-    });
+    }).catch(() => null);
 
     // Em caso de sucesso o browser é redirecionado para o Google,
     // por isso só chegamos aqui se algo falhar.
-    if (result?.error) {
-      setServerError(result.error.message);
+    if (!result || result.error) {
+      setServerError(result?.error?.message ?? "Could not connect to Google. Please try again.");
       setIsGoogleLoading(false);
     }
   }
@@ -166,7 +170,11 @@ export default function LoginPage() {
 
             <p className="mt-8 text-center text-base text-neon-gray">
               Don&apos;t have an account?{" "}
-              <Link href="/signup" className="font-semibold text-neon-pink hover:underline">
+              <Link href="/signup" onClick={(event) => {
+                if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+                event.preventDefault();
+                router.push("/signup?redirect=" + encodeURIComponent(getRedirectTarget()));
+              }} className="font-semibold text-neon-pink hover:underline">
                 Sign up
               </Link>
             </p>

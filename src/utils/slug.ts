@@ -13,6 +13,6 @@ export function getProductSlug(name: string): string {
   Monta a URL da página do produto: /product/nome-do-jogo/id-do-jogo
 */
 export function getProductUrl(product: Pick<Product, "id" | "name">): string {
-  return `/product/${getProductSlug(product.name)}/${product.id}`;
+  return `/product/${getProductSlug(product.name) || "game"}/${product.id}`;
 } 
 

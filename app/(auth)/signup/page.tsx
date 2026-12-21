@@ -25,13 +25,17 @@ export default function SignupPage() {
   async function onSubmit(data: SignupFormData) {
     setServerError(undefined);
     const { name, email, password } = data;
-    const result = await signUp.email({ name, email, password });
+    const result = await signUp.email({ name, email, password }).catch(() => null);
+    if (!result) {
+      setServerError("Could not reach the server. Please try again.");
+      return;
+    }
 
     if(result.error) {
       setServerError(result.error.message);
       return;
     }
-    router.push(getRedirectTarget());
+    router.replace(getRedirectTarget());
   }
 
   return (
@@ -166,7 +170,11 @@ export default function SignupPage() {
 
             <p className="mt-8 text-center text-base text-neon-gray">
               Already have an account?{" "}
-              <Link href="/login" className="font-semibold text-neon-pink hover:underline">
+              <Link href="/login" onClick={(event) => {
+                if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+                event.preventDefault();
+                router.push("/login?redirect=" + encodeURIComponent(getRedirectTarget()));
+              }} className="font-semibold text-neon-pink hover:underline">
                 Log in
               </Link>
             </p>

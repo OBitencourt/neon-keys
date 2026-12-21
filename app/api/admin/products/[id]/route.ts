@@ -73,10 +73,10 @@ export async function PATCH(
 
   const { originalPrice, status, ...fields } = parsed.data;
 
-  if (status === "active") {
+  if (status === "active" && product.status !== "active") {
     const availableKeys = await ProductKeyModel.countDocuments({
       productId: product._id,
-      status: "available",
+      status: "available", deliveredAt: null, reservationItemId: null,
     });
 
     if (availableKeys === 0) {

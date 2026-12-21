@@ -10,8 +10,8 @@ import { ProductKeyModel } from "@/src/models/productKey";
 import { createProductSchema } from "@/src/schemas/adminProducts";
 import { regionLabel, storedAllowedCountries } from "@/src/config/regions";
 
-import { getKeyFingerprint } from "@/src/lib/inventory/encryption";
-import { addKey } from "@/src/lib/inventory/addKey";
+import { inventoryTransaction } from "@/src/lib/inventory/reservations";
+import { insertProductKeys } from "@/src/lib/inventory/addKey";
 
 function slugify(value: string) {
   return value
@@ -48,112 +48,64 @@ export async function POST(request: NextRequest) {
   await connectDB();
 
   try {
-    // Verifica previamente se alguma chave já está cadastrada.
-    const fingerprints = data.keys.map(getKeyFingerprint);
-
-    if (fingerprints.length > 0) {
-      const duplicate = await ProductKeyModel.exists({
-        fingerprint: { $in: fingerprints },
-      });
-
-      if (duplicate) {
-        return NextResponse.json(
-          { error: "Uma das chaves já está cadastrada" },
-          { status: 409 },
-        );
-      }
-    }
-
+    await ProductKeyModel.init();
     const baseSlug = slugify(`${data.name}-${data.platform}-${region}`);
 
-    const product = await ProductModel.create({
-      name: data.name,
-      slug: `${baseSlug || "game"}-${randomUUID().slice(0, 8)}`,
+    const product = await inventoryTransaction(async (session) => {
+      const [created] = await ProductModel.create([{
+          name: data.name,
+          slug: `${baseSlug || "game"}-${randomUUID().slice(0, 8)}`,
 
-      description: data.description,
-      platform: data.platform,
-      genre: data.genre,
-      region,
-      regionPreset: data.regionPreset,
-      includedCountries: data.includedCountries,
+          description: data.description,
+          platform: data.platform,
+          genre: data.genre,
+          region,
+          regionPreset: data.regionPreset,
+          includedCountries: data.includedCountries,
 
-      image: data.image,
-      heroImage: data.heroImage,
-      gallery: data.gallery,
+          image: data.image,
+          heroImage: data.heroImage,
+          gallery: data.gallery,
 
-      salePrice: data.salePrice,
-      originalPrice: data.originalPrice ?? undefined,
+          salePrice: data.salePrice,
+          originalPrice: data.originalPrice ?? undefined,
 
-      steamAppId: data.steamAppId ?? undefined,
-      excludedCountries: data.excludedCountries,
-      allowedCountries: storedAllowedCountries(data),
+          steamAppId: data.steamAppId ?? undefined,
+          excludedCountries: data.excludedCountries,
+          allowedCountries: storedAllowedCountries(data),
 
-      source: "manual",
-      type: "Game",
+          source: "manual",
+          type: "Game",
 
-      // Nunca publicar antes de terminar o cadastro.
-      status: "inactive",
+          status: data.keys.length ? "active" : "inactive",
 
-      eneba: {
-        productId: data.eneba?.syncEnabled ? data.eneba.productId : null,
+          eneba: {
+            productId: data.eneba?.syncEnabled ? data.eneba.productId : null,
 
-        syncEnabled: data.eneba?.syncEnabled ?? false,
+            syncEnabled: data.eneba?.syncEnabled ?? false,
 
-        // Ainda não significa que o anúncio foi criado.
-        status: data.eneba?.syncEnabled ? "pending" : "unpublished",
-      },
+            // Ainda não significa que o anúncio foi criado.
+            status: data.eneba?.syncEnabled ? "pending" : "unpublished",
+          },
+      }], { session });
+      await insertProductKeys(created._id.toString(), data.keys, session);
+      return created;
     });
 
-    let keysSaved = 0;
-
-    try {
-      for (const key of data.keys) {
-        await addKey({
-          productId: product._id.toString(),
-          key,
-        });
-
-        keysSaved++;
-      }
-
-      // Produtos sem chaves permanecem inativos.
-      if (keysSaved > 0) {
-        await ProductModel.updateOne(
-          { _id: product._id },
-          { $set: { status: "active" } },
-        );
-      }
-
-      return NextResponse.json(
-        {
-          id: product._id.toString(),
-          keysSaved,
-          status: keysSaved > 0 ? "active" : "inactive",
-          eneba: {
-            syncEnabled: product.eneba.syncEnabled,
-            productId: product.eneba.productId,
-            status: product.eneba.status,
-          },
-        },
-        { status: 201 },
-      );
-    } catch {
-      // Em caso de falha, mantém o produto inativo.
-      // Algumas chaves podem ter sido cadastradas.
-      return NextResponse.json(
-        {
-          error:
-            "Produto criado como inativo. O cadastro das chaves não foi concluído.",
-          productId: product._id.toString(),
-          keysSaved,
-        },
-        { status: 500 },
-      );
+    return NextResponse.json({
+      id: product._id.toString(),
+      keysSaved: data.keys.length,
+      status: product.status,
+      eneba: {
+        syncEnabled: product.eneba.syncEnabled,
+        productId: product.eneba.productId,
+        status: product.eneba.status,
+      },
+    }, { status: 201 });
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === 11000) {
+      return NextResponse.json({ error: "Produto ou chave já registado" }, { status: 409 });
     }
-  } catch {
-    return NextResponse.json(
-      { error: "Não foi possível criar o produto" },
-      { status: 500 },
-    );
+    return NextResponse.json({ error: "Não foi possível criar o produto" }, { status: 500 });
   }
 }

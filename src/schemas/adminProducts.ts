@@ -30,6 +30,9 @@ const countryList = z
   )
   .max(260);
 
+const euroPrice = z.number().finite().positive().max(999999.99)
+  .refine((value) => Math.round(value * 100) / 100 === value, "Use no máximo duas casas decimais");
+
 const productBase = z.object({
   name: z.string().trim().min(2).max(200),
 
@@ -43,9 +46,9 @@ const productBase = z.object({
 
   includedCountries: countryList,
 
-  salePrice: z.number().finite().positive(),
+  salePrice: euroPrice,
 
-  originalPrice: z.number().finite().positive().nullable(),
+  originalPrice: euroPrice.nullable(),
 
   image: z.union([httpsUrl, z.literal("")]),
 

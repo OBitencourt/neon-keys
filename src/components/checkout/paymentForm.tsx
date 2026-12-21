@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { AvailabilityNotice } from "@/src/components/cart/availabilityNotice";
+import type { useAvailability } from "@/src/context/useAvailability";
 import Link from "next/link";
 import { confirmSelectedPayment, deferredOptions, paymentElementOptions } from "./paymentMethods";
 import { Elements, PaymentElement, useElements, useStripe } from "@stripe/react-stripe-js";
@@ -14,6 +16,8 @@ const stripePromise = publicKey?.startsWith("pk_test_")
 type Price = { productId: string; unitSalePrice: number };
 type Line = Price & { quantity: number };
 type Props = {
+  availability: ReturnType<typeof useAvailability>;
+  onCompleted: () => void;
   storageKey: string;
   amount: number;
   lines: Line[];
@@ -22,15 +26,16 @@ type Props = {
   onPricesChanged: (prices: Record<string, number>) => void;
   children: ReactNode;
 };
-type Waiting = "processing" | "requires_action" | "delivery_pending" | "completed" | "closed";
+type Waiting = "processing" | "requires_action" | "delivery_pending" | "closed";
 
 type Result =
   | { state: "ready"; amount: number; items: Price[]; clientSecret: string; paymentMethodTypes: string[] }
-  | { state: "pending" | "retryable" | "canceled" | Waiting }
+  | { state: "pending" | "retryable" | "canceled" | "completed" | Waiting }
   | { state: "error"; message: string; noOrder: boolean };
 
 async function requestPayment(attemptId: string, action: "start" | "status" | "cancel", lines?: Line[]): Promise<Result> {
   const response = await fetch("/api/checkout/payment-intent", {
+    signal: AbortSignal.timeout(60000),
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -38,6 +43,7 @@ async function requestPayment(attemptId: string, action: "start" | "status" | "c
     }),
   });
   const result = await response.json();
+  if (response.status === 401) return { state: "error", message: expiredSession, noOrder: false };
   if (!response.ok) return { state: "error", message: result.error, noOrder: result.noOrder === true };
   return result;
 }
@@ -45,10 +51,12 @@ async function requestPayment(attemptId: string, action: "start" | "status" | "c
 export function PaymentForm(props: Props) {
   if (!stripePromise || !Number.isSafeInteger(props.amount) || props.amount <= 0) {
     return (
-      <fieldset disabled className="flex min-w-0 flex-col gap-4">
-        {props.children}
+      <div>
+        <fieldset disabled className="flex min-w-0 flex-col gap-4">{props.children}</fieldset>
+        <AvailabilityNotice check={props.availability} details />
+        <Link className="text-sm text-neon-pink underline" href="/cart">Return to cart</Link>
         <p role="status" className="text-sm text-neon-white">Test payments are unavailable for this cart.</p>
-      </fieldset>
+      </div>
     );
   }
   return (
@@ -58,26 +66,31 @@ export function PaymentForm(props: Props) {
   );
 }
 
+const expiredSession = "Your session expired. Please sign in again.";
 const uncertain = "Could not verify this attempt. Check its status before trying again.";
 
-function PaymentDetails({ storageKey, lines, amount, billing, email, onPricesChanged, children }: Props) {
+function PaymentDetails({ availability, onCompleted, storageKey, lines, amount, billing, email, onPricesChanged, children }: Props) {
   const stripe = useStripe();
   const elements = useElements();
   const selectedType = useRef<string | undefined>(undefined);
   const locked = useRef(false);
-  const completedAttempt = useRef<string | null>(null);
+  const [reserved, setReserved] = useState(false);
+  const retryStock = availability.retry;
+  // Uma tentativa já reservada pode deter a última unidade. Só o servidor confirma esse estado.
+  const blocked = !reserved && !availability.valid;
   const [busy, setBusy] = useState(true);
   const [ready, setReady] = useState(false);
   const [waiting, setWaiting] = useState<Waiting | null>(null);
   const [hasAttempt, setHasAttempt] = useState(false);
   const [message, setMessage] = useState("");
+  const canSubmit = !busy && !waiting && !blocked && ready && stripe && elements && message !== expiredSession;
 
   const showState = useCallback((result: Result, attemptId: string) => {
     if (result.state === "error") return setMessage(result.message);
+    setReserved(result.state !== "canceled" && result.state !== "closed");
     if (result.state === "completed") {
-      completedAttempt.current = attemptId;
-      setWaiting("completed");
-      setMessage("Payment confirmed. Your test keys are ready in My Games.");
+      if (localStorage.getItem(storageKey) === attemptId) localStorage.removeItem(storageKey);
+      onCompleted();
     } else if (result.state === "delivery_pending") {
       setWaiting("delivery_pending");
       setMessage("Payment confirmed. Your keys are pending delivery. Do not pay again.");
@@ -97,12 +110,13 @@ function PaymentDetails({ storageKey, lines, amount, billing, email, onPricesCha
       if (localStorage.getItem(storageKey) === attemptId) localStorage.removeItem(storageKey);
       setHasAttempt(false);
       setWaiting(null);
+      retryStock();
       setMessage("Payment canceled or expired. You can start again.");
     } else {
       setWaiting(null);
       setMessage("Payment is pending. You can continue or cancel this attempt.");
     }
-  }, [storageKey]);
+  }, [storageKey, onCompleted, retryStock]);
 
   useEffect(() => {
     let active = true;
@@ -154,7 +168,7 @@ function PaymentDetails({ storageKey, lines, amount, billing, email, onPricesCha
   }, [waiting, storageKey, showState]);
 
   async function run(action: "start" | "status" | "cancel") {
-    if (locked.current || busy) return;
+    if (locked.current || busy || (action === "start" && !canSubmit)) return;
     locked.current = true;
     setBusy(true);
     setMessage("");
@@ -162,7 +176,7 @@ function PaymentDetails({ storageKey, lines, amount, billing, email, onPricesCha
       let selected: string | undefined;
       let selectionAtSubmit: string | undefined;
       if (action === "start") {
-        if (!stripe || !elements || !ready || waiting) return;
+        if (!stripe || !elements || !ready || waiting || blocked) return;
         const submitted = await elements.submit();
         if (submitted.error) return setMessage("Check the payment details and try again.");
         selectionAtSubmit = selectedType.current;
@@ -170,6 +184,8 @@ function PaymentDetails({ storageKey, lines, amount, billing, email, onPricesCha
         if (!selected) return setMessage("Select a payment method before continuing.");
       }
       let id = localStorage.getItem(storageKey);
+      // Não iniciar outra tentativa se a reserva da página foi encerrada noutra aba.
+      if (reserved && !id) return setMessage("This attempt changed. Reload your checkout.");
       if (!id) {
         if (action !== "start") return setMessage("Please reload your checkout.");
         id = crypto.randomUUID();
@@ -178,8 +194,13 @@ function PaymentDetails({ storageKey, lines, amount, billing, email, onPricesCha
       setHasAttempt(true);
       const result = await requestPayment(id, action, action === "start" ? lines : undefined);
       // Manter o UUID para uma repetição segura mesmo se outra aba iniciar a compra.
-      if (action === "start" && result.state === "error" && result.noOrder) setHasAttempt(false);
+      if (action === "start" && result.state === "error" && result.noOrder) {
+        setHasAttempt(false);
+        setReserved(false);
+        retryStock();
+      }
       if (result.state !== "ready") return showState(result, id);
+      setReserved(true);
       if (!stripe || !elements || action !== "start") return;
       const prices = Object.fromEntries(result.items.map((item) => [item.productId, item.unitSalePrice]));
       if (amount !== result.amount || lines.some((line) => prices[line.productId] !== line.unitSalePrice)) {
@@ -224,25 +245,6 @@ function PaymentDetails({ storageKey, lines, amount, billing, email, onPricesCha
     void run("start");
   }
 
-  if (waiting === "completed") {
-    return (
-      <section className="rounded-xl bg-neon-gradient p-[1.5px]">
-        <div className="rounded-xl bg-black p-5 text-neon-white">
-          <p role="status">{message}</p>
-          <Link className="mt-4 inline-block text-neon-pink" href="/profile/mygames">My Games</Link>
-          <button type="button" className="ml-4 text-sm" onClick={() => {
-            if (localStorage.getItem(storageKey) === completedAttempt.current) localStorage.removeItem(storageKey);
-            selectedType.current = undefined;
-            setReady(false);
-            setHasAttempt(false);
-            setWaiting(null);
-            setMessage("");
-          }}>Start another purchase</button>
-        </div>
-      </section>
-    );
-  }
-
   return (
     <form onSubmit={submit} className="min-w-0" aria-busy={busy}>
       <fieldset disabled={busy || !!waiting} className="flex min-w-0 flex-col gap-4">
@@ -267,14 +269,23 @@ function PaymentDetails({ storageKey, lines, amount, billing, email, onPricesCha
                 and <Link href="/privacy" className="text-neon-pink hover:underline">Privacy Policy</Link>
               </span>
             </label>
-            <button type="submit" disabled={!ready || !stripe || !elements || busy || !!waiting}
+            <button type="submit" disabled={!canSubmit}
               className="w-full mt-4 bg-neon-gradient text-neon-white font-medium text-sm tracking-wide rounded-md py-3 flex items-center justify-center gap-2 hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition-opacity">
               {busy ? "PLEASE WAIT…" : waiting ? "AWAITING CONFIRMATION" : "COMPLETE PURCHASE"}
             </button>
           </div>
         </div>
       </fieldset>
+      {!busy && !reserved && (blocked || availability.priceChanged) && (
+        <div className="mt-3">
+          <AvailabilityNotice check={availability} details />
+          {blocked && <Link className="text-sm text-neon-pink underline" href="/cart">Return to cart</Link>}
+        </div>
+      )}
       <p role="status" className="mt-3 text-sm text-neon-white">{message}</p>
+      {message === expiredSession && (
+        <Link className="text-sm text-neon-pink" href="/login?redirect=/checkout">Sign in</Link>
+      )}
       {hasAttempt && (
         <div className="mt-3 flex gap-4 text-sm text-neon-pink">
           <button type="button" disabled={busy} onClick={() => run("status")}>Check status</button>
