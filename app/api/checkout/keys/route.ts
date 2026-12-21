@@ -2,6 +2,7 @@ import { auth } from "@/src/lib/auth";
 import { connectDB } from "@/src/lib/mongodb";
 import { readCheckoutKeys } from "@/src/lib/inventory/reservations";
 import type { CheckoutOrder } from "@/src/lib/payments/orders";
+import { deliveredOrdersFor } from "@/src/lib/payments/history";
 import { OrderModel } from "@/src/models/order";
 
 export const runtime = "nodejs";
@@ -15,16 +16,15 @@ export async function POST(request: Request) {
   if (request.headers.get("content-type")?.split(";")[0] !== "application/json") return reply(415);
   try {
     const session = await auth.api.getSession({ headers: request.headers });
-    if (!session) return reply(401);
+    if (!session?.user.id) return reply(401);
     const input = await request.json().catch(() => null);
     if (typeof input?.orderId !== "string" || !/^[a-f\d]{24}$/i.test(input.orderId)) return reply(400);
 
     await connectDB();
-    const order: CheckoutOrder | null = await OrderModel.findOne({
-      _id: input.orderId, userId: session.user.id,
-      attemptId: { $type: "string" }, stripePaymentIntentId: { $type: "string" },
-      paymentStatus: "paid", stripeStatus: "succeeded", fulfillmentStatus: "completed",
-    }).lean();
+    const order: Pick<CheckoutOrder, "_id" | "items"> | null = await OrderModel.findOne(
+      { _id: input.orderId, ...deliveredOrdersFor(session.user.id) },
+      "_id items.productId items.reservationId items.reservationReference items.quantity items.name",
+    ).lean();
     if (!order) return reply(404);
 
     const items = [];

@@ -17,6 +17,7 @@ function verifyIntent(order: CheckoutOrder, intent: Stripe.PaymentIntent) {
   if (
     total !== order.total || !intent.id || !Number.isSafeInteger(order.total) || order.total <= 0 ||
     (intent.status === "succeeded" && intent.amount_received !== order.total) ||
+    (intent.status === "canceled" && intent.amount_received !== 0) ||
     intent.livemode !== false || intent.metadata?.orderId !== order._id.toString() ||
     intent.amount !== order.total || intent.currency !== "eur" || order.currency !== "EUR" ||
     (order.stripePaymentIntentId && order.stripePaymentIntentId !== intent.id)
@@ -58,6 +59,7 @@ async function fulfill(order: CheckoutOrder, intent: Stripe.PaymentIntent, payme
     ...guard, paymentStatus: { $in: ["pending", "processing", "paid"] },
   }, {
     $set: { paymentStatus: "paid", stripeStatus: "succeeded", fulfillmentStatus: "pending" },
+    $unset: { paymentAttemptFailed: 1 },
   }, { writeConcern: { w: "majority" } });
   if (!confirmed.matchedCount) throw busy();
 
@@ -116,15 +118,14 @@ async function synchronize(
       );
       if (!bound.matchedCount) throw busy();
       order.stripePaymentIntentId = intent.id;
-      if (intent.status === "succeeded") {
-        intent = await stripe.paymentIntents.retrieve(intent.id);
-        verifyIntent(order, intent);
-      }
+      // Uma repetição idempotente pode devolver a resposta original da criação.
+      intent = await stripe.paymentIntents.retrieve(intent.id);
+      verifyIntent(order, intent);
     }
 
     if (intent.status === "succeeded") return await fulfill(order, intent, paymentLock);
     if (order.paymentStatus === "paid" || order.stripeStatus === "succeeded" ||
-        eventIntent?.status === "succeeded") throw busy();
+        eventIntent?.status === "succeeded" || intent.amount_received !== 0) throw busy();
 
     const shouldCancel = action === "cancel" || order.checkoutExpiresAt.getTime() <= Date.now();
     if (shouldCancel && cancelable.includes(intent.status)) {
@@ -155,7 +156,8 @@ async function recordUnpaid(
   if (intent.status === "canceled") {
     await inventoryTransaction(async (session) => {
       const updated = await OrderModel.updateOne(filter, {
-        $set: { paymentStatus: "canceled", stripeStatus: "canceled" }, $unset: unlock,
+        $set: { paymentStatus: "canceled", stripeStatus: "canceled" },
+        $unset: { ...unlock, paymentAttemptFailed: 1 },
       }, { session });
       if (!updated.matchedCount) throw busy();
       await finishCheckout(session, order._id, order.items, "cancelled");
@@ -166,14 +168,15 @@ async function recordUnpaid(
   // Uma autorização externa já iniciada não deve originar outra confirmação.
   const awaitingAction = intent.status === "requires_action";
   const ready = !shouldCancel && !awaitingAction && cancelable.includes(intent.status);
+  const paymentAttemptFailed = intent.status === "requires_payment_method" && !!intent.last_payment_error;
   const updated = await OrderModel.updateOne(filter, {
-    $set: { stripeStatus: intent.status, paymentStatus: ready ? "pending" : "processing" },
+    $set: { stripeStatus: intent.status, paymentStatus: ready ? "pending" : "processing", paymentAttemptFailed },
     $unset: unlock,
   });
   if (!updated.matchedCount) throw busy();
   if (awaitingAction) return { state: "requires_action" } as const;
   if (!ready) return { state: "processing" } as const;
-  if (action !== "start") return { state: "pending" } as const;
+  if (action !== "start") return { state: paymentAttemptFailed ? "retryable" : "pending" } as const;
   if (!intent.payment_method_types?.length) {
     throw new CheckoutError(409, "No payment methods are available. Cancel this attempt or contact support.");
   }

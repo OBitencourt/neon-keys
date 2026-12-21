@@ -61,6 +61,7 @@ const orderSchema = new Schema(
     attemptId: String,
     checkoutExpiresAt: Date,
     stripeStatus: String,
+    paymentAttemptFailed: Boolean,
     paymentLock: String,
     paymentLockUntil: Date,
 

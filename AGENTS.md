@@ -1,7 +1,7 @@
 # AGENTS.md — Neon Keys
 
 > Guia de trabalho para agentes de programação (incluindo Codex no VS Code).
-> **Revisão de 19/12/2026** · Etapa 3 na branch `testes`. Distinguir resultados locais, inspeção de código e integrações por validar. Confirmar caminhos, implementações, comandos e contratos reais antes de alterar código.
+> **Revisão de 21/12/2026** · Revisão de pagamentos após a Etapa 3 na branch `testes`. Distinguir resultados locais, inspeção de código e integrações por validar. Confirmar caminhos, implementações, comandos e contratos reais antes de alterar código.
 
 ## 1. Objetivo e prioridades
 
@@ -9,7 +9,7 @@ A **Neon Keys** é uma loja de chaves digitais de jogos. O administrador cadastr
 
 Prioridades após a auditoria e a estabilização inicial
 
-1. Validar pagamentos, webhooks e entrega ponta a ponta em Test Mode. Concluir o histórico e My Games.
+1. Validar em Preview os cenários de exceção do checkout em Test Mode, o histórico e o acesso por duas contas a My Games.
 2. Eneba: confirmar criação de anúncios, callbacks e sincronização de estoque.
 3. Preparação do lançamento: segurança, configuração dos ambientes, observabilidade e testes ponta a ponta.
 4. Melhorias estéticas e funcionalidades não essenciais apenas após estabilização do MVP.
@@ -21,7 +21,7 @@ Prioridades após a auditoria e a estabilização inicial
 - **Frontend / backend web:** Next.js 16.2.11 App Router, TypeScript estrito, React 19.2.4, TailwindCSS 4, Zustand e Zod. Consultar os guias aplicáveis em `node_modules/next/dist/docs/` antes de alterar código Next.js.
 - **Autenticação:** Better Auth (email/senha e Google OAuth), com adaptador MongoDB.
 - **Persistência:** MongoDB; modelos de negócio com Mongoose.
-- **Pagamentos** com Stripe Payment Intents e Payment Element. Webhooks e entrega implementados em Test Mode. Validação externa pendente.
+- **Pagamentos** com Stripe Payment Intents e Payment Element. Webhooks e entrega implementados em Test Mode. A equipa comunicou uma compra bem-sucedida em Preview. Restam cenários de exceção e validação com duas contas.
 - **Marketplace externo:** Eneba GraphQL, inicialmente Sandbox; modelo *Declared Stock*.
 - **Desenvolvimento local** e **Vercel Preview** da branch `testes` partilham intencionalmente o Atlas `neonkeys-staging` entre dois membros da equipa. O Docker é histórico e não é necessário. Não existe uma base adicional de testes. Usar exclusivamente esta base no desenvolvimento e no Preview.
 - **Validação da ligação** em `src/lib/mongodb.ts`. A aplicação exige `MONGODB_URI`. Em desenvolvimento e com `VERCEL_ENV=preview` valida o nome da base e o domínio Atlas SRV antes da ligação. Foi confirmada a ligação local ao Atlas de staging na Etapa 1. Confirmar na Vercel o âmbito Preview, eventuais substituições da branch e o cluster correto. A validação local não identifica o cluster remoto da equipa.
@@ -47,6 +47,8 @@ Caminhos confirmados no repositório local
 | `app/api/checkout/payment-intent/route.ts` | Início, consulta e cancelamento autenticados |
 | `app/api/stripe/webhook/route.ts` | Assinatura dos eventos Stripe e reconciliação |
 | `app/api/checkout/keys/route.ts` | Leitura autorizada das chaves entregues |
+| `app/(private)/profile/orders/page.tsx` e `src/lib/payments/history.ts` | Sessão, projeção do histórico e filtro comum de encomendas entregues |
+| `src/components/orders/orderHistory.tsx` e `filterOrders.ts` | Histórico, detalhes e filtros da conta |
 | `app/(private)/profile/mygames/page.tsx` e `src/components/checkout/revealKeys.tsx` | Recuperação de compras pelo proprietário |
 | `app/api/cron/inventory/expire/route.ts` | Recuperação de inventário e pagamentos em lotes |
 | `src/lib/payments/orders.ts` | Validação, cálculo e criação transacional da encomenda |
@@ -114,7 +116,7 @@ Não foi criado um agendamento. Monitorizar erros e acumulação de reservas. Co
 - `POST /api/checkout/payment-intent` exige sessão Better Auth. A ação `start` recebe `attemptId` e até 20 linhas distintas com `productId` e `quantity` de 1 a 10. As ações `status` e `cancel` recebem apenas a referência. O servidor restringe o acesso ao proprietário. Só `start` devolve o segredo temporário de um pagamento confirmável numa resposta privada sem cache.
 - **EUR em cêntimos inteiros**. Ler jogos manuais ativos e converter `salePrice` do catálogo em euros. Recusar frações de cêntimo, preços do cliente e totais fora de 50 a 99 999 999 cêntimos. Se houver divergência, atualizar o resumo e exigir novo clique. A encomenda fixa os preços dessa tentativa. As reservas e a encomenda são criadas ou revertidas juntas, numa única transação MongoDB. Campos antigos de fornecedor são opcionais.
 - Os índices únicos esparsos de `attemptId` e `stripePaymentIntentId` protegem a associação. Confirmar a criação efetiva dos índices no Atlas antes do ensaio autorizado. Um bloqueio de 90 segundos com identificador por execução serializa a sincronização. O SDK `stripe` corre fora da transação. Identificar a encomenda em `metadata.orderId`, verificar modo, ID, montante e moeda e persistir a associação antes de devolver o segredo.
-- Criar e cancelar com chaves idempotentes distintas por encomenda. Se a resposta se perder antes de gravar o ID, repetir a criação com a mesma chave e parâmetros, inclusive para reconciliar um cancelamento. A partir de 23 horas da criação da encomenda sem ID, bloquear nova criação e investigar manualmente. Nunca libertar stock por timeout ou erro ambíguo.
+- Criar e cancelar com chaves idempotentes distintas por encomenda. Se a resposta se perder antes de gravar o ID, repetir a criação com a mesma chave e parâmetros, inclusive para reconciliar um cancelamento. Após associar o ID, reler o estado atual na Stripe antes de confirmar ou cancelar, pois a resposta de criação pode ser uma repetição antiga. A partir de 23 horas da criação da encomenda sem ID, bloquear nova criação e investigar manualmente. Nunca libertar stock por timeout ou erro ambíguo.
 
 #### Métodos dinâmicos no checkout em EUR
 
@@ -136,16 +138,18 @@ Não foi criado um agendamento. Monitorizar erros e acumulação de reservas. Co
 - O prazo escolhido para a tentativa é de **30 minutos** sem renovação. Guardar o prazo apenas em `Order.checkoutExpiresAt`. Omitir `InventoryReservation.expiresAt` e manter `ProductKey.reservationExpiresAt` nulo para evitar que versões antigas na staging partilhada libertem stock de pagamentos. `paymentOrderId` exclui as reservas do cron e da recuperação genérica. Os caminhos normais de repetição, libertação e entrega não podem finalizar estas reservas abertas. Preservar esta proteção em todos os processos que acedem à mesma base.
 - O prazo inicia reconciliação. Não invalida o PaymentIntent. Em `cancel` ou após o prazo, tentar cancelar apenas `requires_payment_method`, `requires_confirmation` ou `requires_action`. **Só a confirmação de `canceled` pela Stripe** permite marcar a encomenda como cancelada e libertar todas as linhas em transação. Se uma linha falhar, reverter tudo e voltar a consultar a Stripe.
 - `processing`, `requires_capture`, `requires_action` e situações incertas mantêm stock reservado, inclusive após o prazo, até confirmação de pagamento ou cancelamento. `payment_failed` pode permitir nova tentativa no mesmo PaymentIntent. A entrega exige `succeeded` confirmado pelo servidor.
-- A recuperação é acionada por consulta, repetição ou cancelamento. Ao iniciar o checkout, reconciliar até duas outras tentativas vencidas da conta. Se faltar stock, após rollback, reconciliar até duas encomendas vencidas que incluam o produto em falta, sem expor dados ao comprador. Tentar a transação mais uma vez. Sem tráfego, o stock pode ficar retido. Não foi ativado um agendamento para pagamentos. Prever reconciliação periódica, limites de utilização e monitorização de exceções antes do lançamento.
+- A recuperação é acionada por consulta, repetição ou cancelamento. Ao iniciar o checkout, reconciliar até duas outras tentativas vencidas da conta. Se faltar stock, após rollback, reconciliar até duas encomendas vencidas que incluam o produto em falta, sem expor dados ao comprador. Repetir a transação inteira após cada recuperação, no máximo uma recuperação por produto distinto do carrinho. Quando o carrinho é rejeitado sem encomenda, `noOrder` permite ocultar ações inválidas sem descartar a referência local. Sem tráfego, o stock pode ficar retido. Não foi ativado um agendamento para pagamentos. Prever reconciliação periódica, limites de utilização e monitorização de exceções antes do lançamento.
 
 #### Webhooks e recuperação da entrega
 
 - `POST /api/stripe/webhook` usa Node.js e `stripe.webhooks.constructEvent` com os bytes originais, o cabeçalho `Stripe-Signature` e `STRIPE_WEBHOOK_SECRET`. Não requer sessão Better Auth. Assinatura ausente, inválida ou expirada e eventos live são recusados com 400. Configuração incompleta ou falha recuperável devolve 503. Para eventos válidos irrelevantes e pagamentos alheios à loja, reconhecer com 200 sem entregar. Nunca registar o corpo, credenciais, detalhes do cliente ou chaves.
-- Usar eventos **snapshot** da conta de teste para `payment_intent.succeeded`, `payment_intent.processing`, `payment_intent.payment_failed` e `payment_intent.canceled`. O evento identifica uma referência já persistida. Não associar uma encomenda por metadata. Se a associação ainda estiver em curso, pedir reenvio. Para alterações comerciais, consultar o PaymentIntent atual com o SDK, confirmar Test Mode, identificador, `metadata.orderId`, EUR, montante e soma das linhas. Em `succeeded` exigir também `amount_received` igual ao total.
+- Usar eventos **snapshot** da conta de teste para `payment_intent.succeeded`, `payment_intent.processing`, `payment_intent.payment_failed` e `payment_intent.canceled`. O evento identifica uma referência já persistida. Não associar uma encomenda por metadata. Se a associação ainda estiver em curso, pedir reenvio. Para alterações comerciais, consultar o PaymentIntent atual com o SDK, confirmar Test Mode, identificador, `metadata.orderId`, EUR, montante e soma das linhas. Em `succeeded` exigir também `amount_received` igual ao total. Um pagamento sem sucesso com montante recebido diferente de zero requer reconciliação e não permite libertação.
 - Usar a encomenda como registo durável. A idempotência é por PaymentIntent, encomenda e reservas, inclusive para eventos distintos sobre o mesmo pagamento. Não há coleção de eventos nem ordenação por data de evento. Reenvios de encomendas concluídas não alteram stock. Uma operação concorrente com bloqueio ativo pode devolver 503 para reenvio.
 - Após verificação, gravar `paymentStatus: paid` e `fulfillmentStatus: pending` com confirmação majority. Na transação seguinte, validar o bloqueio e todas as referências de cada linha. Mudar as chaves e reservas originais para `delivered` e a entrega da encomenda e das linhas para `completed`. Nenhuma desencriptação nesta operação. Um conflito reverte todas as linhas. A falha fica marcada como `failed` quando possível. Uma interrupção pode deixar `paid/pending`. Ambos são recuperáveis. O filtro de escrita impede sobrepor uma entrega concluída após perda da resposta.
+- Em `requires_payment_method` com `last_payment_error`, registar apenas o booleano opcional `paymentAttemptFailed`. A consulta indica `retryable` enquanto for possível voltar a confirmar o mesmo pagamento. Consultar o servidor mesmo perante erro do Payment Element. Não guardar mensagens da Stripe nem criar uma segunda cobrança para recuperar a primeira.
 - A consulta autenticada do checkout, o webhook e a reconciliação em lote usam o mesmo serviço. O checkout consulta o backend ao regressar e, durante a espera, faz até três consultas automáticas por estado. A consulta manual continua disponível. Não iniciar outro pagamento para recuperar uma entrega. Também são recuperáveis as encomendas da Etapa 2 que ficaram em `processing` com `stripeStatus: succeeded`.
 - O cron de inventário existente chama também `reconcilePaymentBatch()` para até cinco encomendas por execução. Considera bloqueios expirados, pagamentos sem entrega, tentativas vencidas e estados com ID Stripe sem atualização há pelo menos um minuto. O cron continua inativo e bloqueado em desenvolvimento e Preview. Nesses ambientes, após esgotar reenvios, pode ser necessária consulta manual no checkout ou reenvio do evento. Rever a duração dos lotes, alertas, isolamento de dados e a política de produção antes de agendar.
+- Em `/profile/orders`, ler apenas encomendas em EUR com `attemptId` do utilizador autenticado. A leitura mostra o último estado persistido, sem reconciliar nem mover stock. Não inferir cancelamento do prazo local. Distinguir pagamento confirmado com entrega pendente de entrega concluída. Somar apenas encomendas pagas no total pago. Não expor chaves, email, dados Stripe ou referências das reservas. A pesquisa, os períodos de 7/30/90 dias e a paginação de seis registos são locais sobre os resumos da conta. Rever paginação no servidor quando o volume aumentar.
 - Em `/profile/mygames`, listar apenas encomendas pagas e concluídas da sessão. Revelar as chaves apenas a pedido pelo `POST /api/checkout/keys` com verificação de origem, titularidade e estado. A resposta é privada e sem cache. As chaves são lidas na ordem guardada nas reservas, sem criar novas atribuições. Reembolsos e disputas ainda não são processados e nunca devem repor automaticamente chaves.
 
 #### Configuração manual em Test Mode
@@ -207,6 +211,8 @@ Regiões conhecidas no código: `GLOBAL`, `EU`, `EEA`, `LATAM`, `NORTH_AMERICA`,
 
 ### Verificações locais
 
+- **Revisão de pagamentos de 21/12/2026**. Passaram os 60 testes, TypeScript, ESLint e build. Foi necessário acesso ao Google Fonts para o build. Os oito testes adicionais cobrem recusas, resposta antiga de criação, expiração durante autorização, cancelamento incoerente, duas faltas de stock e reenvios após reatribuição, privacidade do histórico, recuperação de entrega e renderização da tabela em memória. A revelação também recusa o lote inteiro se uma reserva pertencer a outra encomenda. Sem pagamentos externos, escrita no Atlas ou deployment nesta revisão. Falta validar a interface interativa no Preview.
+- **Preview comunicado pela equipa**. Uma compra em Stripe Test Mode foi concluída, o webhook devolveu HTTP 200 e o jogo apareceu em My Games. A consulta do checkout partilha a mesma rotina de entrega. O relato não identifica qual das duas vias concluiu a entrega e não comprova reenvios, revelação das chaves ou isolamento entre contas.
 - **Etapa 3**. Passaram TypeScript, lint, build e os 52 testes locais. O SDK Stripe foi usado para gerar e validar assinaturas sintéticas. As chamadas à API Stripe, as coleções, as transações e a concorrência foram simuladas. Cobertura de repetição e desordem, falhas de rede e de entrega, recuperação de bloqueios, proteção de stock e acesso privado. Sem pagamentos externos, escrita no Atlas ou deployment. Não inferir garantias de concorrência real a partir da simulação.
 - **Ajuste de métodos dinâmicos**. Passaram 39 testes isolados no total. Os cinco novos casos verificam a configuração dinâmica, a seleção simulada de cartão, MB WAY, Revolut Pay, Apple Pay, Google Pay e Link, o bloqueio de métodos ausentes como Pix em EUR, a autorização externa e o processamento assíncrono. Não houve pagamentos, consulta do Dashboard nem escrita no Atlas. Falta validar os métodos apresentados no navegador e a autenticação de cada fornecedor em Test Mode.
 - **Etapa 2 (19/12/2026)**. Passaram 34 testes isolados, incluindo 18 novos casos de checkout. Cobrem sessão e titularidade, preços adulterados, rollback, idempotência, concorrência simulada, falhas de transporte, expiração, cancelamento e sucesso tardio. O schema de encomendas foi validado em memória. TypeScript, lint e build passaram. Sem escrita no Atlas nem chamadas ao serviço de pagamentos. Falta validar os índices no Atlas, o Payment Element no navegador, 3D Secure e os estados reais em Test Mode.
@@ -223,7 +229,7 @@ Regiões conhecidas no código: `GLOBAL`, `EU`, `EEA`, `LATAM`, `NORTH_AMERICA`,
 - **Autenticação**. Better Auth suporta email e Google no código. As rotas administrativas inspecionadas verificam `getAdminAccess()`. Rever as origens por ambiente. A edição de conta e a recuperação de palavra-passe não estão implementadas. O formulário de contacto está inativo.
 - **Loja**. Catálogo e carrinho existem. O carrinho aceita produtos esgotados e limita a quantidade sem consultar o stock. O catálogo inclui fornecedores, mas as reservas atuais exigem produtos manuais ativos.
 - **Inventário**. Reutilizar `src/lib/inventory/encryption.ts` para AES-256-GCM e deduplicação por HMAC. `src/lib/crypto.ts` usa outro formato. Não misturar nem migrar os formatos automaticamente. A expiração é transacional. O agendamento de produção ainda não está ativo. A importação em lote pode ser parcial.
-- **Compras**. Checkout com métodos dinâmicos em Test Mode e EUR. Cupões desativados. Webhooks e entrega transacional implementados. O histórico ainda usa `src/mocks/mockOrders.ts` com exemplos em reais. My Games permite consultar as compras entregues e revelar chaves a pedido, sem redesign.
+- **Compras**. Checkout com métodos dinâmicos em Test Mode e EUR. Cupões desativados. Webhooks e entrega transacional implementados. O histórico usa as encomendas da conta em EUR, com detalhes de todas as linhas. My Games permite consultar as compras entregues e revelar chaves a pedido, sem redesign.
 - **Eneba**. Pesquisa automática, seleção, revalidação e início de anúncio desativado estão no código. Falta consultar `A_action`, recuperar operações ambíguas e sincronizar stock. O formulário ainda pode enviar um ID vazio em vez de `null`. A reposição não devolve os campos esperados para sincronização. A correspondência de várias regiões pode ser permissiva.
 - **Declared Stock**. O callback aceita apenas um anúncio em RESERVE e usa sete dias provisórios. O registo efetivo, os reenvios, a reconciliação de CANCEL e a entrega real continuam por validar.
 
@@ -243,8 +249,8 @@ Regiões conhecidas no código: `GLOBAL`, `EU`, `EEA`, `LATAM`, `NORTH_AMERICA`,
 - `S_createAuction` efetivamente concluído e validado por `A_action`.
 - Registo público e funcionamento real dos callbacks Eneba.
 - Sincronização de `declaredStock` após compras/adição/cancelamento.
-- Fluxo integrado de Payment Intents no ambiente de teste Stripe, webhooks idempotentes e entrega automática após pagamento.
-- Histórico real de encomendas e validação no navegador do acesso autorizado a *My Games*.
+- Em Preview, reenvios reais de webhooks, concorrência, recusas, métodos assíncronos, cancelamentos junto ao prazo e carrinhos com várias unidades ou stock insuficiente.
+- Verificação no navegador do histórico e da revelação privada em *My Games* com duas contas.
 - Testes end-to-end integrados, hardening, prontidão de produção.
 
 **Não transformar código existente em “funcionalidade verificada” sem executá-lo e observar o resultado.**
@@ -263,4 +269,4 @@ Regiões conhecidas no código: `GLOBAL`, `EU`, `EEA`, `LATAM`, `NORTH_AMERICA`,
 
 ## 9. Próxima etapa
 
-Desenvolver incrementalmente sobre a arquitetura existente. Validar o fluxo de teste com autorização, incluindo reenvios, falhas, acesso por duas contas e recuperação de chaves. Concluir histórico e My Games. Rever reembolsos, disputas e separação da produção antes de ativar vendas.
+Desenvolver incrementalmente sobre a arquitetura existente. Validar o fluxo de teste com autorização, incluindo reenvios, falhas, acesso por duas contas e recuperação de chaves. Confirmar histórico e My Games no Preview antes de retomar Declared Stock. Rever reembolsos, disputas e separação da produção antes de ativar vendas.

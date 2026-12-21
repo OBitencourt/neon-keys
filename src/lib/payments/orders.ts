@@ -47,7 +47,7 @@ export type CheckoutOrder = {
 };
 
 export class CheckoutError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(public status: number, message: string, public noOrder = false) {
     super(message);
   }
 }
@@ -64,7 +64,7 @@ type CatalogGame = {
 function cents(price: number) {
   const amount = Math.round(price * 100);
   if (!Number.isSafeInteger(amount) || amount <= 0 || amount / 100 !== price) {
-    throw new CheckoutError(409, "Invalid catalog price. Please contact support.");
+    throw new CheckoutError(409, "Invalid catalog price. Please contact support.", true);
   }
   return amount;
 }
@@ -77,7 +77,7 @@ async function createOrder(buyer: Buyer, attemptId: string, cart: Cart, session:
   const orderId = new Types.ObjectId();
   const items = cart.map(({ productId, quantity }) => {
     const product = products.find((entry) => entry._id.toString() === productId);
-    if (!product) throw new CheckoutError(409, "An item is unavailable. Please review your cart.");
+    if (!product) throw new CheckoutError(409, "An item is unavailable. Please review your cart.", true);
     return {
       productId: product._id, name: product.name, platform: product.platform, image: product.image,
       quantity, unitSalePrice: cents(product.salePrice),
@@ -88,7 +88,7 @@ async function createOrder(buyer: Buyer, attemptId: string, cart: Cart, session:
 
   const total = items.reduce((sum, line) => sum + line.quantity * line.unitSalePrice, 0);
   if (!Number.isSafeInteger(total) || total < 50 || total > 99_999_999) {
-    throw new CheckoutError(422, "Cart total is outside the supported payment range.");
+    throw new CheckoutError(422, "Cart total is outside the supported payment range.", true);
   }
 
   const checkoutExpiresAt = new Date(Date.now() + 30 * 60_000);
@@ -122,7 +122,7 @@ export async function getOrder(
   const filter = { userId: buyer.id, attemptId: request.attemptId };
   const existing: CheckoutOrder | null = await OrderModel.findOne(filter).lean();
   if (request.action !== "start") {
-    if (!existing) throw new CheckoutError(404, "Checkout not found.");
+    if (!existing) throw new CheckoutError(404, "Checkout not found.", true);
     return existing;
   }
   const cart = request.items;
@@ -131,25 +131,27 @@ export async function getOrder(
   await Promise.all([OrderModel.init(), InventoryReservationModel.init()]);
   const create = () => inventoryTransaction((session) =>
     createOrder(buyer, request.attemptId, cart, session));
-  try {
+  const recovered = new Set<string>();
+  while (true) {
     try {
       return await create();
     } catch (error) {
-      if (!(error instanceof OutOfStockError)) throw error;
-      // A transação anterior já foi revertida. Nunca contactar a Stripe dentro dela.
-      await recoverExpiredReservations({ productId: error.productId });
-      await reconcileShortage(error.productId);
-      return await create();
+      if (error instanceof OutOfStockError) {
+        // Após o rollback, no máximo uma recuperação por produto do carrinho.
+        if (recovered.has(error.productId) || recovered.size >= cart.length) {
+          throw new CheckoutError(409, "Not enough stock. Please review your cart.", true);
+        }
+        recovered.add(error.productId);
+        await recoverExpiredReservations({ productId: error.productId });
+        await reconcileShortage(error.productId);
+        continue;
+      }
+      if (error && typeof error === "object" && "code" in error && error.code === 11000) {
+        const winner: CheckoutOrder | null = await OrderModel.findOne(filter).lean();
+        if (winner) return checkCart(winner, cart);
+        throw new CheckoutError(409, "Checkout reference unavailable.");
+      }
+      throw error;
     }
-  } catch (error) {
-    if (error instanceof OutOfStockError) {
-      throw new CheckoutError(409, "Not enough stock. Please review your cart.");
-    }
-    if (error && typeof error === "object" && "code" in error && error.code === 11000) {
-      const winner: CheckoutOrder | null = await OrderModel.findOne(filter).lean();
-      if (winner) return checkCart(winner, cart);
-      throw new CheckoutError(409, "Checkout reference unavailable.");
-    }
-    throw error;
   }
 }

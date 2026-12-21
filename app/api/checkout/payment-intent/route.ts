@@ -24,7 +24,9 @@ export async function POST(request: Request) {
     if (!input.success) return reply({ error: "Invalid checkout request." }, 400);
     return reply(await checkout(session.user, input.data));
   } catch (error) {
-    if (error instanceof CheckoutError) return reply({ error: error.message }, error.status);
+    if (error instanceof CheckoutError) {
+      return reply({ error: error.message, noOrder: error.noOrder }, error.status);
+    }
     return reply({ error: "Unable to verify payment. Retry this checkout or contact support." }, 503);
   }
 }

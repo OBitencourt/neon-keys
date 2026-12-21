@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { auth } from "@/src/lib/auth";
 import { connectDB } from "@/src/lib/mongodb";
 import { OrderModel } from "@/src/models/order";
+import { deliveredOrdersFor } from "@/src/lib/payments/history";
 import { RevealKeys } from "@/src/components/checkout/revealKeys";
 
 import Link from "next/link";
@@ -14,13 +15,11 @@ export default async function MyGamesPage({ searchParams }: {
   searchParams: Promise<{ before?: string }>;
 }) {
   const session = await auth.api.getSession({ headers: await headers() });
-  if (!session) redirect("/login");
+  if (!session?.user.id) redirect("/login");
   const { before } = await searchParams;
   await connectDB();
   const purchases = await OrderModel.find({
-    userId: session.user.id,
-    attemptId: { $type: "string" }, stripePaymentIntentId: { $type: "string" },
-    paymentStatus: "paid", stripeStatus: "succeeded", fulfillmentStatus: "completed",
+    ...deliveredOrdersFor(session.user.id),
     ...(typeof before === "string" && /^[a-f\d]{24}$/i.test(before) && { _id: { $lt: before } }),
   }).sort({ _id: -1 }).limit(21).select("_id items.name items.quantity createdAt").lean();
 

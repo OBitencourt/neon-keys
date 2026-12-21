@@ -26,8 +26,8 @@ type Waiting = "processing" | "requires_action" | "delivery_pending" | "complete
 
 type Result =
   | { state: "ready"; amount: number; items: Price[]; clientSecret: string; paymentMethodTypes: string[] }
-  | { state: "pending" | "canceled" | Waiting }
-  | { state: "error"; message: string };
+  | { state: "pending" | "retryable" | "canceled" | Waiting }
+  | { state: "error"; message: string; noOrder: boolean };
 
 async function requestPayment(attemptId: string, action: "start" | "status" | "cancel", lines?: Line[]): Promise<Result> {
   const response = await fetch("/api/checkout/payment-intent", {
@@ -38,7 +38,7 @@ async function requestPayment(attemptId: string, action: "start" | "status" | "c
     }),
   });
   const result = await response.json();
-  if (!response.ok) return { state: "error", message: result.error };
+  if (!response.ok) return { state: "error", message: result.error, noOrder: result.noOrder === true };
   return result;
 }
 
@@ -90,6 +90,9 @@ function PaymentDetails({ storageKey, lines, amount, billing, email, onPricesCha
     } else if (result.state === "processing") {
       setWaiting("processing");
       setMessage("Awaiting server confirmation. Do not pay again.");
+    } else if (result.state === "retryable") {
+      setWaiting(null);
+      setMessage("Payment failed. Check your details or try another method on this order.");
     } else if (result.state === "canceled") {
       if (localStorage.getItem(storageKey) === attemptId) localStorage.removeItem(storageKey);
       setHasAttempt(false);
@@ -107,11 +110,15 @@ function PaymentDetails({ storageKey, lines, amount, billing, email, onPricesCha
       try {
         const id = localStorage.getItem(storageKey);
         if (!id || !active) return;
-        setHasAttempt(true);
         const result = await requestPayment(id, "status");
-        if (active) showState(result, id);
+        if (!active || (result.state === "error" && result.noOrder)) return;
+        setHasAttempt(true);
+        showState(result, id);
       } catch {
-        if (active) setMessage(uncertain);
+        if (active) {
+          setHasAttempt(true);
+          setMessage(uncertain);
+        }
       } finally {
         if (active) setBusy(false);
       }
@@ -170,6 +177,8 @@ function PaymentDetails({ storageKey, lines, amount, billing, email, onPricesCha
       }
       setHasAttempt(true);
       const result = await requestPayment(id, action, action === "start" ? lines : undefined);
+      // Manter o UUID para uma repetição segura mesmo se outra aba iniciar a compra.
+      if (action === "start" && result.state === "error" && result.noOrder) setHasAttempt(false);
       if (result.state !== "ready") return showState(result, id);
       if (!stripe || !elements || action !== "start") return;
       const prices = Object.fromEntries(result.items.map((item) => [item.productId, item.unitSalePrice]));
@@ -196,11 +205,12 @@ function PaymentDetails({ storageKey, lines, amount, billing, email, onPricesCha
       if (outcome === "unavailable") {
         return setMessage("This method is unavailable for this payment. Choose another or cancel this attempt.");
       }
-      if (outcome === "invalid") {
-        return setMessage("Payment or authentication failed. Check your details or try another test method.");
-      }
       setWaiting("processing");
-      showState(await requestPayment(id, "status"), id);
+      const current = await requestPayment(id, "status");
+      showState(current, id);
+      if (outcome === "invalid" && current.state === "pending") {
+        setMessage("Payment or authentication failed. Check your details or try another test method.");
+      }
     } catch {
       setMessage(uncertain);
     } finally {
