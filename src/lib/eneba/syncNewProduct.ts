@@ -1,10 +1,15 @@
 import "server-only";
+import { matchesSandbox } from "./account";
 
 import { connectDB } from "@/src/lib/mongodb";
 import { ProductModel } from "@/src/models/product";
-import { ProductKeyModel } from "@/src/models/productKey";
+import { createHash } from "node:crypto";
+import { availableQuantities } from "@/src/lib/inventory/availability";
+import { sellerStock } from "./stock";
+import { inspectAuction, type AuctionReference } from "./reconcile";
+import { searchEnebaCatalog, type EnebaCatalogProduct } from "./searchCatalog";
 import { enebaGraphQL } from "@/src/lib/eneba/client";
-import { createEnebaAuction } from "./createAuction";
+import { canCreateSandboxAuction, createEnebaAuction } from "./createAuction";
 import {
   normalizeValue,
   getPlatformMatch,
@@ -14,7 +19,7 @@ import {
 const GET_PRODUCT = `
   query GetEnebaProduct($productId: S_Uuid!) {
     S_product(productId: $productId) {
-      name
+      id name isSellable
       drm { slug }
       regions { code }
       type { value }
@@ -22,24 +27,22 @@ const GET_PRODUCT = `
   }
 `;
 
-type EnebaProductResponse = {
-  S_product: {
-    name: string;
-    drm: { slug: string } | null;
-    regions: { code: string }[];
-    type: { value: string } | null;
-  } | null;
-};
-
 type SyncOptions = {
+  checkOnly?: boolean;
+  productId?: string;
+  review?: string;
   confirmRegion?: boolean;
 };
+
+function recordIssue(code: "rejected" | "check_listing" | "uncertain") {
+  return { $push: { "eneba.issues": { $each: [{ code, at: new Date() }], $slice: -10 } } };
+}
 
 export async function syncNewProductToEneba(
   productId: string,
   options: SyncOptions = {},
 ) {
-  if (process.env.ENEBA_ENV !== "sandbox") {
+  if (process.env.ENEBA_ENV !== "sandbox" || process.env.VERCEL_ENV === "production") {
     throw new Error("Sandbox only");
   }
 
@@ -55,184 +58,169 @@ export async function syncNewProductToEneba(
     return { status: "unpublished" };
   }
 
-  // Nunca criar outro anúncio se já existe uma
-  // operação iniciada ou um anúncio associado.
-  if (
-    product.eneba.auctionId ||
-    product.eneba.actionId ||
-    product.eneba.status !== "pending"
-  ) {
-    return { status: product.eneba.status };
+  const mapping = product.eneba;
+  if (mapping.imported || !matchesSandbox(mapping, process.env.ENEBA_AUTH_ID)) {
+    return { status: "needs_review", reason: "Verify Sandbox environment and seller account." };
+  }
+  const filter = {
+    _id: product._id,
+    updatedAt: product.updatedAt,
+    "eneba.syncEnabled": true,
+    "eneba.environment": "sandbox",
+    "eneba.accountRef": mapping.accountRef,
+    "eneba.imported": { $ne: true },
+    "eneba.productId": mapping.productId ?? null,
+    "eneba.auctionId": mapping.auctionId ?? null,
+    "eneba.actionId": mapping.actionId ?? null,
+    "eneba.status": mapping.status,
+  };
+  const changed = { status: "conflict", reason: "Product changed. Refresh and check again." };
+  const majority = { writeConcern: { w: "majority" as const } };
+
+  async function reconcile(ref: AuctionReference & { status: string }, version: Date) {
+    const result = await inspectAuction(ref, product);
+    // Uma criação concorrente pode ainda estar a guardar os IDs.
+    if (!ref.auctionId && !ref.actionId) return result;
+    if (result.status !== ref.status) {
+      const saved = await ProductModel.updateOne({
+        ...filter, updatedAt: version,
+        "eneba.productId": ref.productId,
+        "eneba.auctionId": ref.auctionId ?? null,
+        "eneba.actionId": ref.actionId ?? null,
+        "eneba.status": ref.status,
+      }, {
+        $set: {
+          "eneba.status": result.status,
+          ...(result.status === "published" ? { "eneba.lastSyncedAt": new Date() } : {}),
+        },
+        ...(result.status === "failed" && recordIssue("rejected")),
+        ...(result.status === "needs_review" && recordIssue("check_listing")),
+      }, majority);
+      if (!saved.matchedCount) return changed;
+    }
+    return result;
   }
 
-  if (!product.eneba.productId) {
+  // Uma operação iniciada nunca regressa ao caminho de criação.
+  if (mapping.status !== "pending" || mapping.auctionId || mapping.actionId) {
+    if (!mapping.productId || mapping.status === "failed" || mapping.status === "unpublished") {
+      return { status: mapping.status };
+    }
+    return reconcile(mapping, product.updatedAt);
+  }
+
+  const pending = (reason: string) => ({ status: "pending", reason });
+  if (options.checkOnly) return pending("No creation in progress");
+  if (product.source !== "manual" || product.status !== "active" || product.type !== "Game") {
+    return pending("Activate a manual game with available stock first");
+  }
+
+  const catalogId = options.productId ?? mapping.productId;
+  if (!catalogId) {
+    const candidates = await searchEnebaCatalog(product.name);
     return {
-      status: "pending",
-      reason: "No Eneba catalog product selected",
+      ...pending("Select a matching catalog product"),
+      candidates: candidates.filter((candidate) =>
+        candidate.isSellable && normalizeValue(candidate.name) === normalizeValue(product.name) &&
+        getPlatformMatch(product.platform, candidate.drm?.slug ?? null) &&
+        normalizeValue(candidate.type?.value ?? "") === "game" &&
+        getRegionMatch(product, candidate.regions.map(({ code }) => code)) !== "mismatch"),
     };
   }
 
-  if (product.source !== "manual" || product.status !== "active") {
-    return {
-      status: "pending",
-      reason: "Product is not ready",
-    };
+  const { S_product: remote } = await enebaGraphQL<{
+    S_product: Omit<EnebaCatalogProduct, "slug"> | null;
+  }>(GET_PRODUCT, { productId: catalogId });
+
+  if (!remote || remote.id !== catalogId || remote.isSellable !== true ||
+      !remote.name || normalizeValue(product.name) !== normalizeValue(remote.name) ||
+      !getPlatformMatch(product.platform, remote.drm?.slug ?? null) ||
+      normalizeValue(remote.type?.value ?? "") !== "game") {
+    return pending("Check sellability, game, edition, platform and product type");
   }
 
-  // Revalidar no servidor, nunca confiar somente
-  // no produto selecionado pelo frontend.
-  const response = await enebaGraphQL<EnebaProductResponse>(GET_PRODUCT, {
-    productId: product.eneba.productId,
-  });
+  const codes = (remote.regions ?? []).map((r) => r?.code ?? "");
+  const region = getRegionMatch(product, codes);
+  if (region === "mismatch") return pending("Incompatible region");
 
-  const remote = response.S_product;
-
-  if (!remote) {
-    return {
-      status: "pending",
-      reason: "Product not found in Eneba",
-    };
+  if (region === "review") {
+    const review = createHash("sha256")
+      .update(JSON.stringify([
+        productId, product.updatedAt, catalogId, codes,
+        product.regionPreset, product.includedCountries, product.excludedCountries,
+      ]))
+      .digest("hex");
+    if (!options.confirmRegion || options.review !== review) {
+      return {
+        ...pending("Region confirmation required"),
+        review, catalogId,
+        details: [product.name, product.platform, product.regionPreset,
+          "included " + (product.includedCountries?.join(", ") || "—"),
+          "excluded " + (product.excludedCountries?.join(", ") || "—"),
+          "Eneba " + (codes.join(", ") || "unknown"), catalogId].join(" · "),
+      };
+    }
   }
 
-  const nameMatches =
-    normalizeValue(product.name) === normalizeValue(remote.name);
+  const quantities = await availableQuantities([product._id]);
+  const stock = quantities.get(String(product._id)) ?? 0;
+  if (stock < 1) return pending("No available keys");
+  if (!canCreateSandboxAuction()) return pending("Sandbox creation disabled");
 
-  const platformMatches = getPlatformMatch(
-    product.platform,
-    remote.drm?.slug ?? null,
-  );
-
-  const regionStatus = getRegionMatch(
-    {
-      regionPreset: product.regionPreset,
-      includedCountries: product.includedCountries,
-      excludedCountries: product.excludedCountries,
-    },
-    remote.regions?.map((r) => r.code) ?? [],
-  );
-
-  const productTypeMatches =
-    normalizeValue(remote.type?.value ?? "") === "game";
-
-  // Nome, plataforma e tipo precisam corresponder.
-  if (!nameMatches || !platformMatches || !productTypeMatches) {
-    return {
-      status: "pending",
-      reason: "Game, edition, platform or product type mismatch",
-      match: {
-        nameMatches,
-        platformMatches,
-        productTypeMatches,
-        regionStatus,
-        localType: product.type,
-        remoteType: remote.type?.value ?? null,
-      },
-    };
+  const existing = await sellerStock({ productId: catalogId });
+  if (existing.auctions.length || existing.next) {
+    return pending("Seller stock already contains this product. Verify manually");
   }
 
-  // Região incompatível.
-  if (regionStatus === "mismatch") {
-    return {
-      status: "pending",
-      reason: "Incompatible region",
-    };
-  }
-
-  // Apenas regiões que exigem revisão pedem confirmação.
-  if (regionStatus === "review" && options.confirmRegion !== true) {
-    return {
-      status: "pending",
-      reason: "Region confirmation required",
-    };
-  }
-
-  // Se regionStatus === "match", a função prossegue
-  // automaticamente para a verificação do estoque
-  // e a criação do anúncio.
-
-  const stock = await ProductKeyModel.countDocuments({
-    productId: product._id,
-    status: "available",
-  });
-
-  if (stock < 1) {
-    return {
-      status: "pending",
-      reason: "No available keys",
-    };
-  }
-
-  // Bloqueio atômico: impede duas chamadas simultâneas
-  // de iniciarem duas criações para o mesmo produto.
+  // A escrita durável antecede a única tentativa de mutação. A versão
+  // impede criar após uma edição ou confirmação regional desatualizada.
   const claimed = await ProductModel.findOneAndUpdate(
-    {
-      _id: product._id,
-      "eneba.syncEnabled": true,
-      "eneba.status": "pending",
-      "eneba.auctionId": null,
-      "eneba.actionId": null,
-    },
-    {
-      $set: {
-        "eneba.status": "creating",
-      },
-    },
-    { new: true },
+    { ...filter, source: "manual", status: "active", type: "Game" },
+    { $set: {
+      "eneba.status": "creating",
+      "eneba.productId": catalogId,
+      "eneba.submittedStock": stock,
+    } },
+    { ...majority, new: true },
   );
+  if (!claimed) return changed;
 
-  if (!claimed) {
-    return {
-      status: "pending",
-      reason: "Synchronization already claimed",
-    };
-  }
-
+  const creating = {
+    ...filter, updatedAt: claimed.updatedAt,
+    "eneba.productId": catalogId, "eneba.status": "creating",
+  };
   try {
+    // Verificar DEPOIS da aquisição. Dois produtos locais para o mesmo
+    // catálogo não podem ambos obter uma leitura sem o outro pedido.
+    const other = await ProductModel.exists({
+      _id: { $ne: product._id },
+      "eneba.environment": { $in: ["sandbox", null] },
+      "eneba.productId": catalogId,
+      $or: [
+        { "eneba.status": { $in: ["creating", "published", "needs_review", "failed"] } },
+        { "eneba.auctionId": { $ne: null } },
+        { "eneba.actionId": { $ne: null } },
+      ],
+    });
+    if (other) throw new Error("Existing local auction claim");
+
     const result = await createEnebaAuction({
-      enebaProductId: product.eneba.productId,
-      price: product.salePrice,
-      stock,
+      enebaProductId: catalogId, price: product.salePrice, stock,
     });
 
-    await ProductModel.updateOne(
-      {
-        _id: product._id,
-        "eneba.status": "creating",
-      },
-      {
-        $set: {
-          "eneba.auctionId": result.auctionId,
-          "eneba.actionId": result.actionId,
-        },
-      },
-    );
-
-    return {
-      status: "creating",
-      auctionId: result.auctionId,
-      actionId: result.actionId,
-    };
+    const saved = await ProductModel.findOneAndUpdate(creating, {
+      $set: { "eneba.auctionId": result.auctionId, "eneba.actionId": result.actionId },
+    }, { ...majority, new: true });
+    if (!saved) return changed;
+    return reconcile(saved.eneba, saved.updatedAt).catch(() => ({
+      status: "creating", reason: "Could not verify yet. Check again later.",
+    }));
   } catch {
-    // A chamada pode ter chegado à Eneba antes de
-    // uma falha de rede. Não tentar criar novamente
-    // sem reconciliar o resultado remoto.
-    await ProductModel.updateOne(
-      {
-        _id: product._id,
-        "eneba.status": "creating",
-      },
-      {
-        $set: {
-          "eneba.status": "needs_review",
-        },
-      },
-    ).catch(() => undefined);
-
-    console.error("Eneba auction creation failed");
-
-    return {
-      status: "needs_review",
-      reason: "Verify remote auction before retrying",
-    };
+    // Um timeout também pode ocorrer depois de a Eneba aceitar o pedido.
+    await ProductModel.updateOne(creating, {
+      $set: { "eneba.status": "needs_review" },
+      ...recordIssue("uncertain"),
+    }, majority).catch(() => undefined);
+    return { status: "needs_review", reason: "Verify remote auction before retrying" };
   }
 }

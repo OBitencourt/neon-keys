@@ -176,6 +176,8 @@ const load = createJiti(import.meta.url, {
 const {
   reserveKeys, deliverKeys, releaseKeys, recoverExpiredReservations, ReservationExpiredError,
 } = load("../src/lib/inventory/reservations.ts");
+const sellerAccount = load("../src/lib/eneba/account.ts");
+const sandboxSeller = { environment: "sandbox", accountRef: sellerAccount.accountRef("sandbox", "synthetic") };
 const { reserveKey } = load("../src/lib/inventory/reserveKey.ts");
 
 function syntheticKey(productId, number) {
@@ -355,14 +357,14 @@ test("entrega imediatamente antes do limite não pode ser recuperada após o pra
 });
 
 // Isolar as variáveis das rotas e os serviços externos sem carregar o .env.
-function route(path, env, modules) {
+function route(path, env, modules, globals = {}) {
   const { outputText } = ts.transpileModule(readFileSync(new URL(path, import.meta.url), "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   });
   const exports = {};
   const require = createRequire(import.meta.url);
   runInNewContext(outputText, {
-    exports, Response, Uint8Array, Date, Error, URL, process: { env },
+    ...globals, exports, Response, Uint8Array, Date, Error, URL, process: { env },
     require(id) {
       if (id === "node:crypto" || id === "zod" || id === "mongoose") return require(id);
       assert(Object.hasOwn(modules, id), "Unexpected route dependency");
@@ -395,9 +397,10 @@ test("cron bloqueia staging e pedidos não autorizados, comunica falhas parciais
 });
 
 test("callbacks Eneba simulados mantêm RESERVE, PROVIDE e CANCEL idempotentes", async () => {
-  const env = { ENEBA_CALLBACK_TOKEN: randomUUID() };
+  const env = { ENEBA_ENV: "sandbox", ENEBA_AUTH_ID: "synthetic", ENEBA_CALLBACK_TOKEN: randomUUID() };
   const auctionId = randomUUID();
   const { POST } = route("../app/api/eneba/declared-stock/route.ts", env, {
+    "@/src/lib/eneba/account": sellerAccount,
     "next/server": { NextResponse: Response },
     "@/src/lib/mongodb": { connectDB: async () => {} },
     "@/src/lib/inventory/reservations": { reserveKeys, deliverKeys, releaseKeys },
@@ -407,7 +410,7 @@ test("callbacks Eneba simulados mantêm RESERVE, PROVIDE e CANCEL idempotentes",
     "@/src/models/product": {
       ProductModel: {
         findOne: () => ({ select: () => ({ _id: input.productId }) }),
-        findById: () => ({ select: () => ({ eneba: { auctionId } }) }),
+        findById: () => ({ select: () => ({ eneba: { ...sandboxSeller, auctionId } }) }),
       },
     },
   });
@@ -1566,4 +1569,281 @@ test("cadastro de produto e lote inicial são atómicos, sem preços com fraçõ
   assert.equal(keys.length, 2);
   assert.equal((await submit({ ...values, keys: [] })).status, 201);
   assert.equal(products[1].status, "inactive");
+});
+
+
+// Eneba Seller. Todos os pedidos GraphQL e as escritas do modelo são simulados.
+function sellerFixture() {
+  const env = { ENEBA_ENV: "sandbox", ENEBA_AUTH_ID: "synthetic", ENEBA_ALLOW_SANDBOX_CREATION: "true" };
+  const remote = {
+    id: randomUUID(), name: "Synthetic+", drm: { slug: "steam" },
+    isSellable: true, type: { value: "Game" }, regions: [{ code: "GLOBAL" }],
+  };
+  const game = {
+    _id: input.productId, updatedAt: 1, status: "active", type: "Game", source: "manual",
+    name: remote.name, salePrice: 1.99, platform: "Steam", regionPreset: "GLOBAL",
+    eneba: { ...sandboxSeller, syncEnabled: true, productId: remote.id, status: "pending", actionId: null, auctionId: null },
+  };
+  const auction = {
+    id: randomUUID(), product: remote,
+    price: { amount: 199, currency: "EUR" }, declaredStock: 1,
+    enabled: false, blocked: false, hidden: true, wholesale: false, status: "DISABLED",
+  };
+  const actionId = randomUUID();
+  const api = { state: "COMPLETED", visible: false, mutations: [] };
+
+  async function enebaGraphQL(query, variables) {
+    if (query.includes("S_product(")) return { S_product: remote };
+    if (query.includes("S_stock(")) {
+      if (api.stockUnavailable) throw new Error("HTTP 401");
+      return { S_stock: {
+        edges: api.visible ? [{ node: auction }] : [],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      } };
+    }
+    if (query.includes("S_createAuction(")) {
+      api.mutations.push(JSON.parse(JSON.stringify(variables.input)));
+      api.visible = true;
+      if (api.timeout) throw new Error("timeout");
+      return { S_createAuction: { success: true, auctionId: auction.id, actionId } };
+    }
+    if (query.includes("A_action(")) {
+      assert.equal(variables.actionId, actionId);
+      return { A_action: api.state === null ? null : { id: actionId, state: api.state } };
+    }
+    throw new Error("Unexpected request");
+  }
+
+  const model = {
+    findById: () => structuredClone(game),
+    exists: () => api.otherClaim,
+    findOneAndUpdate(filter, change, options) {
+      assert.equal(options.writeConcern.w, "majority");
+      if (!sift(filter)(game)) return null;
+      if (api.failSavingIds && change.$set["eneba.actionId"]) throw new Error("lost write");
+      for (const [path, value] of Object.entries(change.$set)) game.eneba[path.split(".")[1]] = value;
+      game.updatedAt++;
+      return structuredClone(game);
+    },
+    updateOne(...args) {
+      return Promise.resolve({ matchedCount: Number(Boolean(model.findOneAndUpdate(...args))) });
+    },
+  };
+  const modules = {
+    "server-only": {}, "./client": { enebaGraphQL }, "@/src/lib/eneba/client": { enebaGraphQL },
+    "@/src/lib/mongodb": { connectDB() {} }, "@/src/models/product": { ProductModel: model },
+    "@/src/lib/inventory/availability": load("../src/lib/inventory/availability.ts"),
+    "@/src/utils/regionNormalizer": load("../src/utils/regionNormalizer.ts"),
+    "./account": sellerAccount,
+    "./searchCatalog": { searchEnebaCatalog: () => [remote] },
+  };
+  for (const name of ["stock", "reconcile", "createAuction", "syncNewProduct"]) {
+    modules["./" + name] = route("../src/lib/eneba/" + name + ".ts", env, modules);
+  }
+  const sync = (options) => modules["./syncNewProduct"].syncNewProductToEneba(game._id, options);
+  return { api, game, remote, auction, env, sync };
+}
+
+test("Eneba bloqueia anúncios importados, antigos e de outra conta ou ambiente", async () => {
+  for (const change of [{ accountRef: "foreign" }, { environment: "production" },
+    { imported: true }, { environment: undefined, accountRef: undefined }]) {
+    const { sync, game, api } = sellerFixture();
+    Object.assign(game.eneba, change);
+    assert.equal((await sync()).status, "needs_review");
+    assert.equal(api.mutations.length, 0);
+  }
+});
+
+test("Eneba só envia preço em cêntimos e stock elegível, sem chaves nem venda ativa", async () => {
+  const { sync, game, api, remote } = sellerFixture();
+  keys.push({ ...keys[0], reservationItemId: new ObjectId() }, { ...keys[0], deliveredAt: new Date() });
+  assert.equal((await sync()).status, "published");
+  assert.ok(game.eneba.lastSyncedAt);
+  assert.deepEqual(api.mutations, [{
+    productId: remote.id, enabled: false, wholesale: false, declaredStock: 1,
+    price: { amount: 199, currency: "EUR" },
+  }]);
+});
+
+test("Sandbox exige autorização explícita e não aceita produção nem stock esgotado", async () => {
+  const { sync, env, api } = sellerFixture();
+  delete env.ENEBA_ALLOW_SANDBOX_CREATION;
+  assert.equal((await sync()).status, "pending");
+  env.ENEBA_ALLOW_SANDBOX_CREATION = "true";
+  env.VERCEL_ENV = "production";
+  await assert.rejects(sync());
+  env.VERCEL_ENV = "preview";
+  keys.length = 0;
+  assert.equal((await sync()).status, "pending");
+  assert.equal(api.mutations.length, 0);
+});
+
+test("confirmação regional não permite trocar jogo, edição, DRM, tipo ou região incompatível", async () => {
+  const { sync, api, game, remote } = sellerFixture();
+  game.regionPreset = "EU";
+  remote.regions = [{ code: "EU" }];
+  const { review } = await sync();
+  assert.ok(review);
+  for (const delta of [
+    { type: { value: "DLC" } }, { name: "Synthetic" }, { name: "Synthetic+ Deluxe" },
+    { drm: { slug: "origin" } }, { isSellable: false }, { regions: [{ code: "EU" }, { code: "GLOBAL" }] },
+  ]) {
+    const saved = { ...remote };
+    Object.assign(remote, delta);
+    assert.equal((await sync({ confirmRegion: true, review })).status, "pending");
+    Object.assign(remote, saved);
+  }
+  game.updatedAt++;
+  assert.equal((await sync({ confirmRegion: true, review })).status, "pending");
+  assert.equal(api.mutations.length, 0);
+  assert.equal((await sync({ confirmRegion: true, review: (await sync()).review })).status, "published");
+});
+
+test("cadastro pendente sem seleção permite escolha posterior e consulta não cria", async () => {
+  const { sync, game, remote, api } = sellerFixture();
+  game.eneba.productId = null;
+  assert.equal((await sync()).candidates[0].id, remote.id);
+  await sync({ checkOnly: true, productId: remote.id });
+  assert.equal(api.mutations.length, 0);
+  assert.equal((await sync({ productId: remote.id })).status, "published");
+});
+
+test("criações concorrentes, ação pendente e consultas repetidas usam uma só mutação", async () => {
+  const { sync, api, game } = sellerFixture();
+  api.state = "NEW";
+  await Promise.all([sync(), sync()]);
+  assert.equal(game.eneba.status, "creating");
+  assert.equal((await sync()).status, "creating");
+  api.state = "COMPLETED";
+  assert.equal((await sync()).status, "published");
+  assert.equal((await sync()).status, "published");
+  assert.equal(api.mutations.length, 1);
+});
+
+test("ação falhada não publica nem repete a criação", async () => {
+  const { sync, api } = sellerFixture();
+  api.state = "FAILED";
+  assert.equal((await sync()).status, "failed");
+  assert.equal((await sync()).status, "failed");
+  assert.equal(api.mutations.length, 1);
+});
+
+test("ação expirada requer confirmação por ID, produto, estado, stock e preço em S_stock", async () => {
+  const { sync, api, auction } = sellerFixture();
+  api.state = "NEW";
+  await sync();
+  api.state = null;
+  api.visible = false;
+  assert.equal((await sync()).status, "needs_review");
+  api.visible = true;
+  for (const delta of [
+    { id: randomUUID() }, { product: { ...auction.product, id: randomUUID() } },
+    { price: { amount: 199, currency: "USD" } }, { declaredStock: 2 },
+    { enabled: true }, { blocked: true }, { wholesale: true }, { status: "REJECTED" },
+  ]) {
+    const saved = { ...auction };
+    Object.assign(auction, delta);
+    assert.equal((await sync()).status, "needs_review");
+    Object.assign(auction, saved);
+  }
+  assert.equal((await sync()).status, "published");
+  assert.equal(api.mutations.length, 1);
+});
+
+test("timeout e falha ao guardar IDs exigem revisão sem associar anúncios por nome", async () => {
+  for (const failure of ["timeout", "failSavingIds"]) {
+    const { sync, api, game } = sellerFixture();
+    api[failure] = true;
+    assert.equal((await sync()).status, "needs_review");
+    assert.equal((await sync()).status, "needs_review");
+    assert.equal(game.eneba.auctionId, null);
+    assert.equal(api.mutations.length, 1);
+  }
+});
+
+test("consulta falhada, anúncio existente ou outra associação local impedem a criação", async () => {
+  const { sync, api, game } = sellerFixture();
+  api.stockUnavailable = true;
+  await assert.rejects(sync());
+  assert.equal(game.eneba.status, "pending");
+  api.stockUnavailable = false;
+  api.visible = true;
+  await sync();
+  api.visible = false;
+  api.otherClaim = true;
+  await sync();
+  assert.equal(api.mutations.length, 0);
+});
+
+test("cliente Eneba só repete queries em 401 e recusa redirecionamentos", async () => {
+  const env = { ENEBA_ENV: "sandbox", ENEBA_AUTH_ID: randomUUID(), ENEBA_AUTH_SECRET: randomUUID() };
+  let requests = 0;
+  const { enebaGraphQL } = route("../src/lib/eneba/client.ts", env, { "server-only": {} }, {
+    AbortSignal, URLSearchParams,
+    fetch: async (url, options) => {
+      assert.equal(new URL(url).hostname, "api-sandbox.eneba.com");
+      assert.equal(options.redirect, "error");
+      if (url.endsWith("/token")) return Response.json({ access_token: randomUUID(), expires_in: 300 });
+      requests++;
+      return new Response(null, { status: 401 });
+    },
+  });
+  await assert.rejects(enebaGraphQL("mutation Example { example }"), /401/);
+  assert.equal(requests, 1);
+  await assert.rejects(enebaGraphQL("query { __typename }"), /401/);
+  assert.equal(requests, 3);
+});
+
+test("ação concluída sem confirmação de stock e falha de leitura preservam os dois IDs", async () => {
+  const { sync, game, api } = sellerFixture();
+  api.state = "NEW";
+  await sync();
+  const { actionId, auctionId } = game.eneba;
+  api.state = "COMPLETED";
+  api.stockUnavailable = true;
+  await assert.rejects(sync());
+  api.stockUnavailable = false;
+  api.visible = false;
+  assert.equal((await sync()).status, "needs_review");
+  assert.equal(game.eneba.actionId, actionId);
+  assert.equal(game.eneba.auctionId, auctionId);
+  assert.equal(game.eneba.lastSyncedAt, undefined);
+  api.visible = true;
+  assert.equal((await sync()).status, "published");
+  assert.equal(api.mutations.length, 1);
+});
+
+test("rota de sincronização recusa utilizador sem permissão e JSON inválido sem iniciar criação", async () => {
+  let isAdmin = false;
+  let calls = 0;
+  const { POST } = route("../app/api/admin/products/[id]/eneba/sync/route.ts", {}, {
+    "next/server": { NextResponse: Response },
+    "@/src/lib/admin/acess": { getAdminAccess: () => ({ isAdmin }) },
+    "@/src/lib/eneba/syncNewProduct": { syncNewProductToEneba: () => { calls++; } },
+  });
+  const send = (body) => POST(new Request("https://example.invalid", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body,
+  }), { params: Promise.resolve({ id: input.productId }) });
+  assert.equal((await send("{}")).status, 403);
+  isAdmin = true;
+  assert.equal((await send("{")).status, 400);
+  assert.equal((await send('{"enabled":true}')).status, 400);
+  assert.equal(calls, 0);
+});
+
+test("cadastro local com Eneba sem candidato guarda opção pendente e chaves no inventário", async () => {
+  const { POST } = load("../app/api/admin/products/route.ts");
+  const response = await POST(new Request("https://example.invalid", {
+    method: "POST", body: JSON.stringify({
+      name: "Synthetic", description: "", genre: "RPG", platform: "Steam", salePrice: 1.99, originalPrice: null,
+      regionPreset: "GLOBAL", includedCountries: [], excludedCountries: [], image: "", heroImage: "",
+      gallery: [], steamAppId: null, keys: [randomUUID()], eneba: { syncEnabled: true, productId: null },
+    }),
+  }));
+  assert.equal(response.status, 201);
+  const data = await response.json();
+  assert.equal(data.keysSaved, 1);
+  assert.deepEqual(data.eneba, { syncEnabled: true, productId: null, status: "pending" });
+  assert.equal(data.keys, undefined);
+  assert.equal(products[0].eneba.status, "pending");
 });

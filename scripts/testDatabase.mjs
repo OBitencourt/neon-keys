@@ -1,9 +1,9 @@
 import { MongoClient } from "mongodb";
 
 // A autorização humana é necessária antes de utilizar a opção de escrita.
-export function getStagingUri() {
-  const uri = process.env.MONGODB_URI;
-  if (!uri || process.env.VERCEL_ENV === "production") {
+export function getStagingUri(env = process.env) {
+  const uri = env.MONGODB_URI;
+  if (!uri || process.env.VERCEL_ENV === "production" || env.VERCEL_ENV === "production") {
     throw new Error("Missing staging configuration");
   }
   const client = new MongoClient(uri);

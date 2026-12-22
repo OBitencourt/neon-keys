@@ -9,6 +9,9 @@ export const runtime = "nodejs";
 
 const syncSchema = z
   .object({
+    checkOnly: z.boolean().optional(),
+    productId: z.uuid().optional(),
+    review: z.string().length(64).optional(),
     confirmRegion: z.boolean().optional().default(false),
   })
   .strict();
@@ -29,7 +32,11 @@ export async function POST(
     return NextResponse.json({ error: "Invalid product ID" }, { status: 400 });
   }
 
-  const body = await request.json().catch(() => ({}));
+  if (request.headers.get("sec-fetch-site") === "cross-site" ||
+      !request.headers.get("content-type")?.startsWith("application/json")) {
+    return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+  }
+  const body = await request.json().catch(() => null);
 
   const parsed = syncSchema.safeParse(body);
 
@@ -38,9 +45,7 @@ export async function POST(
   }
 
   try {
-    const result = await syncNewProductToEneba(id, {
-      confirmRegion: parsed.data.confirmRegion,
-    });
+    const result = await syncNewProductToEneba(id, parsed.data);
 
     return NextResponse.json(result);
   } catch {

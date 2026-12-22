@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --test scripts/inventory.test.mjs"
+    "test": "node --test scripts/inventory.test.mjs scripts/eneba-production.test.mjs scripts/eneba-import.test.mjs scripts/admin.test.mjs"
   },
   "dependencies": {
     "@better-auth/mongo-adapter": "^1.7.7",

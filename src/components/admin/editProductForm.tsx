@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import RegionFields, { type RegionValue } from "./regionFields";
 import type { RegionKey } from "@/src/config/regions";
+import { ProductOperations } from "./productOperations";
+import type { ProductRow } from "@/src/lib/admin/catalog";
 import SteamImagePicker from "./steamImagePicker";
 
 interface EditableProduct {
@@ -44,9 +46,10 @@ const labelClass =
   "mb-2 block text-xs font-semibold uppercase tracking-wider text-neon-gray";
 
 export default function EditProductForm({
-  product,
+  product, inventory,
 }: {
   product: EditableProduct;
+  inventory: ProductRow;
 }) {
   const router = useRouter();
 
@@ -135,7 +138,7 @@ export default function EditProductForm({
   }
 
   return (
-    <main className="min-h-screen bg-black px-4 py-10 text-neon-white sm:px-8">
+    <section className="text-neon-white">
       <div className="mx-auto max-w-4xl">
         <Link
           href="/admin/products"
@@ -211,6 +214,9 @@ export default function EditProductForm({
 
                 <div>
                   <label className={labelClass}>Steam AppID</label>
+                  <p className="mb-2 text-xs text-neon-gray">
+                    Check the game and edition on Steam before choosing artwork or entering a description.
+                  </p>
                   <input
                     type="number"
                     min="1"
@@ -381,7 +387,11 @@ export default function EditProductForm({
             </button>
           </div>
         </form>
+        <div className="mt-6 space-y-4">
+          <ProductOperations product={inventory} mode="keys" />
+          {inventory.canSync && <ProductOperations product={inventory} mode="eneba" />}
+        </div>
       </div>
-    </main>
+    </section>
   );
 }

@@ -3,10 +3,7 @@ import "server-only";
 const ENEBA_CLIENT_ID =
   "917611c2-70a5-11e9-00c4-ee691bb8bfaa";
 
-const BASE_URLS = {
-  sandbox: "https://api-sandbox.eneba.com",
-  production: "https://api.eneba.com",
-} as const;
+const SANDBOX_URL = "https://api-sandbox.eneba.com";
 
 interface TokenResponse {
   access_token: string;
@@ -34,10 +31,8 @@ let cachedToken: {
 let pendingToken: Promise<string> | null = null;
 
 function getConfig() {
-  const env = process.env.ENEBA_ENV ?? "sandbox";
-
-  if (env !== "sandbox" && env !== "production") {
-    throw new Error("Invalid ENEBA_ENV");
+  if (process.env.ENEBA_ENV !== "sandbox" || process.env.VERCEL_ENV === "production") {
+    throw new Error("Eneba is restricted to sandbox");
   }
 
   const authId = process.env.ENEBA_AUTH_ID;
@@ -48,7 +43,7 @@ function getConfig() {
   }
 
   return {
-    baseUrl: BASE_URLS[env],
+    baseUrl: SANDBOX_URL,
     authId,
     authSecret,
   };
@@ -71,6 +66,7 @@ async function requestToken(): Promise<string> {
     },
     body,
     cache: "no-store",
+    redirect: "error",
     signal: AbortSignal.timeout(15000),
   });
 
@@ -129,12 +125,13 @@ async function executeGraphQL<T>(
       variables,
     }),
     cache: "no-store",
+    redirect: "error",
     signal: AbortSignal.timeout(20000),
   });
 
-  if (response.status === 401 && retryAuth) {
+  if (response.status === 401) {
     cachedToken = null;
-    return executeGraphQL<T>(query, variables, false);
+    if (retryAuth) return executeGraphQL<T>(query, variables, false);
   }
 
   if (!response.ok) {
@@ -147,9 +144,7 @@ async function executeGraphQL<T>(
     (await response.json()) as GraphQLResponse<T>;
 
   if (result.errors?.length) {
-    throw new Error(
-      result.errors.map((error) => error.message).join("; "),
-    );
+    throw new Error("Eneba GraphQL returned errors");
   }
 
   if (!result.data) {
@@ -163,5 +158,6 @@ export async function enebaGraphQL<T>(
   query: string,
   variables: Record<string, unknown> = {},
 ): Promise<T> {
-  return executeGraphQL<T>(query, variables, true);
+  // Uma mutação pode já ter sido aceite. Só repetir leituras explícitas.
+  return executeGraphQL<T>(query, variables, /^\s*query\b/.test(query));
 }

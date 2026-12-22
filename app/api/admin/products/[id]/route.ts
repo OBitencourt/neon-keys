@@ -73,6 +73,12 @@ export async function PATCH(
 
   const { originalPrice, status, ...fields } = parsed.data;
 
+  if (status === "active" && product.eneba?.imported &&
+      (!fields.image || !fields.description.trim() || !fields.salePrice ||
+       product.eneba.environment !== "sandbox" || product.eneba.accountRef === "synthetic-catalog-v1")) {
+    return NextResponse.json({ error: "Imported drafts require commercial review. Test listings cannot be activated." }, { status: 409 });
+  }
+
   if (status === "active" && product.status !== "active") {
     const availableKeys = await ProductKeyModel.countDocuments({
       productId: product._id,
@@ -88,8 +94,14 @@ export async function PATCH(
   }
 
   try {
-    await ProductModel.updateOne(
-      { _id: product._id, source: "manual" },
+    const updated = await ProductModel.updateOne(
+      {
+        _id: product._id, source: "manual", updatedAt: product.updatedAt,
+        $nor: [
+          { "eneba.status": "published" },
+          { "eneba.status": "creating", "eneba.auctionId": null },
+        ],
+      },
       {
         $set: {
           ...fields,
@@ -105,6 +117,9 @@ export async function PATCH(
       { runValidators: true },
     );
 
+    if (!updated.matchedCount) {
+      return NextResponse.json({ error: "Product changed or creation in progress. Refresh first." }, { status: 409 });
+    }
     return NextResponse.json({
       success: true,
       productId: id,

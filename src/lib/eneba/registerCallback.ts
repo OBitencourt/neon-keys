@@ -1,4 +1,5 @@
 import "server-only";
+import { isIP } from "node:net";
 
 import { enebaGraphQL } from "@/src/lib/eneba/client";
 
@@ -33,6 +34,9 @@ export async function registerEnebaCallback(
 
   if (
     parsedUrl.protocol !== "https:" ||
+    isIP(parsedUrl.hostname.replace(/^\[|\]$/g, "")) ||
+    parsedUrl.username || parsedUrl.password ||
+    parsedUrl.href.length > 1024 ||
     parsedUrl.search ||
     parsedUrl.hash ||
     !parsedUrl.hostname

@@ -1,4 +1,5 @@
 
+import { accountRef, matchesSandbox } from "@/src/lib/eneba/account";
 import { NextRequest, NextResponse } from "next/server";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
@@ -47,7 +48,8 @@ const callbackSchema = z.discriminatedUnion("action", [
 function isAuthorized(request: NextRequest): boolean {
   const expected = process.env.ENEBA_CALLBACK_TOKEN;
 
-  if (!expected) return false;
+  if (!expected || process.env.ENEBA_ENV !== "sandbox" ||
+      process.env.VERCEL_ENV === "production") return false;
 
   const authorization = request.headers.get("authorization");
 
@@ -70,7 +72,8 @@ function isAuthorized(request: NextRequest): boolean {
 
 export async function POST(request: NextRequest) {
   // 1. Autenticação do callback
-  if (!isAuthorized(request)) {
+  const account = accountRef("sandbox", process.env.ENEBA_AUTH_ID);
+  if (!account || !isAuthorized(request)) {
     return NextResponse.json(
       { error: "Unauthorized" },
       { status: 401 },
@@ -104,7 +107,11 @@ export async function POST(request: NextRequest) {
 
       const product = await ProductModel.findOne({
         "eneba.auctionId": auction.auctionId,
+        "eneba.environment": "sandbox",
+        "eneba.accountRef": account,
+        "eneba.imported": { $ne: true },
         "eneba.syncEnabled": true,
+        "eneba.status": "published",
         source: "manual",
         status: "active",
       }).select("_id");
@@ -152,11 +159,11 @@ export async function POST(request: NextRequest) {
 
       const product = await ProductModel.findById(
         reservation.productId,
-      ).select("eneba.auctionId");
+      ).select("eneba.auctionId eneba.environment eneba.accountRef eneba.imported");
 
       const auctionId = product?.eneba?.auctionId;
 
-      if (!auctionId) {
+      if (!auctionId || product.eneba.imported || !matchesSandbox(product.eneba, process.env.ENEBA_AUTH_ID)) {
         throw new Error("Auction mapping not found");
       }
 
@@ -178,7 +185,7 @@ export async function POST(request: NextRequest) {
             })),
           },
         ],
-      });
+      }, { headers: { "Cache-Control": "private, no-store" } });
     }
 
     // 5. CANCEL: devolver reservas ainda não entregues
@@ -195,6 +202,11 @@ export async function POST(request: NextRequest) {
     }
 
     if (reservation.status === "reserved") {
+      const owner = await ProductModel.findById(reservation.productId)
+        .select("eneba.environment eneba.accountRef eneba.imported");
+      if (owner?.eneba?.imported || !matchesSandbox(owner?.eneba, process.env.ENEBA_AUTH_ID)) {
+        throw new Error("Unverified seller");
+      }
       await releaseKeys({
         source: "eneba",
         referenceId,

@@ -70,6 +70,25 @@ const productSchema = new Schema(
 
     // Dados para publicação na Eneba
     eneba: {
+      // Ausentes nos documentos históricos. Não inferir origem a partir de um ID.
+      environment: { type: String, enum: ["sandbox", "production"] },
+      accountRef: String,
+      imported: Boolean,
+      identity: String,
+      slug: String,
+      drm: String,
+      regionCodes: { type: [String], default: undefined },
+      commercialStatus: String,
+      issues: {
+        type: [{
+          _id: false,
+          at: { type: Date, required: true },
+          code: { type: String, enum: ["rejected", "check_listing", "uncertain"], required: true },
+        }],
+        default: undefined,
+      },
+      referenceCents: { type: Number, min: 0, validate: Number.isSafeInteger },
+
       productId: {
         type: String,
         default: null,
@@ -102,6 +121,9 @@ const productSchema = new Schema(
         ],
         default: "unpublished",
       },
+
+      // Quantidade enviada no pedido inicial, nunca usada para calcular disponibilidade.
+      submittedStock: { type: Number, min: 1 },
 
       lastSyncedAt: {
         type: Date,

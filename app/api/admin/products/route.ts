@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { accountRef } from "@/src/lib/eneba/account";
 import { randomUUID } from "node:crypto";
 
 import { getAdminAccess } from "@/src/lib/admin/acess";
@@ -80,6 +81,10 @@ export async function POST(request: NextRequest) {
           status: data.keys.length ? "active" : "inactive",
 
           eneba: {
+            ...(data.eneba?.syncEnabled ? {
+              environment: "sandbox",
+              accountRef: accountRef("sandbox", process.env.ENEBA_AUTH_ID),
+            } : {}),
             productId: data.eneba?.syncEnabled ? data.eneba.productId : null,
 
             syncEnabled: data.eneba?.syncEnabled ?? false,

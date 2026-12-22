@@ -9,6 +9,7 @@ type ImageOption = {
 
 type SteamImagesResponse = {
   appId: number;
+  name?: string;
   covers: ImageOption[];
   heroes: ImageOption[];
   screenshots: string[];
@@ -140,6 +141,7 @@ export default function SteamImagePicker({
 
       {data && data.appId === Number(steamAppId) && (
         <div className="space-y-6">
+          <p className="text-sm text-amber-300">{data.name || "Unverified title"} · Check edition and usage rights before selecting artwork.</p>
           <div className="border-t border-white/10 pt-5">
             <h4 className="mb-3 text-sm font-semibold text-white">
               Cover Image

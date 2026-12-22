@@ -1,0 +1,153 @@
+import "server-only";
+import { getDb } from "@/src/lib/mongodb";
+import { matchesSandbox } from "../eneba/account";
+
+export type Filters = Record<string, string | string[] | undefined>;
+export const pageSize = 25;
+const sorts = { newest: "createdAt", name: "name", price: "salePrice", stock: "available" };
+const eligible = { status: "available", deliveredAt: null, reservationItemId: null };
+const missing = { $or: [
+  { image: { $in: [null, ""] } }, { heroImage: { $in: [null, ""] } },
+  { "gallery.0": { $exists: false } }, { description: { $in: [null, ""] } },
+  { steamAppId: null },
+] };
+const linked = { $or: [
+  { "eneba.syncEnabled": true }, { "eneba.imported": true },
+  { "eneba.auctionId": { $ne: null } }, { "eneba.productId": { $ne: null } },
+] };
+const problems = { "eneba.status": { $in: ["needs_review", "failed"] } };
+const unverified = { $and: [linked, { $or: [
+  { "eneba.environment": null }, { "eneba.accountRef": null },
+] }] };
+const review = { $or: [unverified, problems, { "eneba.imported": true, status: "inactive" }] };
+
+export function queryOptions(input: Filters) {
+  function field(key: string) {
+    const raw = input[key];
+    return typeof raw === "string" ? raw.trim().slice(0, 100) : "";
+  }
+  const q = field("q");
+  const sort = Object.hasOwn(sorts, field("sort")) ? field("sort") as keyof typeof sorts : "newest";
+  const page = Math.max(1, Math.min(100000, Math.floor(Number(field("page"))) || 1));
+  const status = field("status");
+  const filter = field("filter");
+  const platform = field("platform");
+  const match = {
+    source: "manual",
+    ...(q && { name: { $regex: q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i" } }),
+    ...(["active", "inactive", "discontinued"].includes(status) && { status }),
+    ...(platform && { platform }),
+    ...(filter === "missing" && missing),
+    ...(filter === "images" && { $or: missing.$or.slice(0, 3) }),
+    ...(filter === "review" && review),
+    ...(filter === "failed" && problems),
+  };
+  return { page, match, q, status, platform, filter, sort };
+}
+
+// Só contagens por produto, sem transportar chaves ou o resto do documento.
+const stock = [
+  { $lookup: {
+    from: "productkeys", localField: "_id", foreignField: "productId", as: "counts",
+    pipeline: [
+      { $match: { $or: [eligible, { status: { $in: ["reserved", "delivered"] } }] } },
+      { $group: { _id: "$status", n: { $sum: 1 } } },
+      { $project: { _id: 0, k: "$_id", v: "$n" } },
+    ],
+  } },
+  { $set: { counts: { $arrayToObject: "$counts" } } },
+  { $set: { available: { $ifNull: ["$counts.available", 0] } } },
+];
+
+type RecordRow = {
+  _id: string; name: string; platform: string; salePrice: number; image?: string;
+  status: string; region: string; includedCountries?: string[]; available: number; counts: { reserved?: number; delivered?: number };
+  eneba?: { imported?: boolean; status?: string; syncEnabled?: boolean; accountRef?: string;
+    issues?: { at: Date; code: string }[];
+    environment?: string; productId?: string; auctionId?: string; commercialStatus?: string };
+};
+
+export function presentProduct(p: RecordRow) {
+  const e = p.eneba;
+  const connected = e?.syncEnabled || e?.imported || e?.productId || e?.auctionId;
+  const scoped = matchesSandbox(e ?? null, process.env.ENEBA_AUTH_ID);
+  return {
+    id: String(p._id), name: p.name, platform: p.platform,
+    region: p.region === "Custom" && p.includedCountries?.length ? p.includedCountries.join(", ") : p.region,
+    image: p.image || "", price: p.salePrice, status: p.status,
+    stock: p.available, reserved: p.counts.reserved ?? 0, delivered: p.counts.delivered ?? 0,
+    environment: connected ? e?.environment ?? "Unverified" : "",
+    enebaStatus: connected ? (e?.imported ? "Imported" : e?.status ?? "pending") : "Off",
+    commercialStatus: e?.commercialStatus ?? "",
+    issues: (e?.issues ?? []).slice(-10).reverse().map(issue => ({
+      date: issue.at.toISOString().slice(0, 16).replace("T", " ") + " UTC",
+      label: issue.code === "rejected" ? "Creation rejected" :
+        issue.code === "uncertain" ? "Unconfirmed creation" : "Check listing",
+    })),
+    canSync: !!(scoped && e?.syncEnabled && !e.imported && process.env.ENEBA_ENV === "sandbox" &&
+      process.env.VERCEL_ENV !== "production"),
+  };
+}
+export type ProductRow = ReturnType<typeof presentProduct>;
+
+export function catalogPipeline(input: Filters, eneba = false) {
+  const { match, filter, page, sort } = queryOptions(input);
+  const earlyStock = sort === "stock" || filter === "empty";
+  return [
+    { $match: eneba ? { $and: [match, linked] } : match },
+    { $project: { name: 1, platform: 1, salePrice: 1, region: 1, includedCountries: 1, status: 1, createdAt: 1, eneba: 1, image: 1 } },
+    ...(earlyStock ? stock : []),
+    ...(filter === "empty" ? [{ $match: { available: 0 } }] : []),
+    { $facet: {
+      total: [{ $count: "n" }],
+      rows: [
+        { $sort: { [sorts[sort]]: sort === "newest" ? -1 : 1, _id: 1 } },
+        { $skip: (page - 1) * pageSize }, { $limit: pageSize },
+        ...(!earlyStock ? stock : []),
+      ],
+    } },
+  ];
+}
+
+export async function listProducts(input: Filters, eneba = false) {
+  const db = await getDb();
+  const products = db.collection("products");
+  const [[result], platforms] = await Promise.all([
+    products.aggregate<{ total: { n: number }[]; rows: RecordRow[] }>(catalogPipeline(input, eneba)).toArray(),
+    products.distinct("platform", { source: "manual" }),
+  ]);
+  return { rows: result.rows.map(presentProduct), total: result.total[0]?.n ?? 0,
+    platforms: platforms.filter((p): p is string => typeof p === "string").sort(),
+    options: queryOptions(input), pageSize };
+}
+
+export async function overview() {
+  const db = await getDb();
+  const products = db.collection("products");
+  const orders = db.collection("orders");
+  const keys = db.collection("productkeys");
+  const [totals, available, reserved, delivered, pending, deliveries, recent] = await Promise.all([
+    products.aggregate([
+      { $match: { source: "manual" } }, { $project: { status: 1, eneba: 1 } }, ...stock,
+      { $facet: {
+        all: [{ $count: "n" }],
+        active: [{ $match: { status: "active" } }, { $count: "n" }],
+        empty: [{ $match: { available: 0 } }, { $count: "n" }],
+        review: [{ $match: review }, { $count: "n" }],
+        issues: [{ $match: problems }, { $count: "n" }],
+      } },
+    ]).next(),
+    keys.countDocuments(eligible), keys.countDocuments({ status: "reserved" }),
+    keys.countDocuments({ status: "delivered" }),
+    orders.countDocuments({ paymentStatus: { $in: ["pending", "processing"] } }),
+    orders.countDocuments({ paymentStatus: "paid", fulfillmentStatus: { $ne: "completed" } }),
+    orders.find({ currency: "EUR", attemptId: { $type: "string" } },
+      { projection: { createdAt: 1, paymentStatus: 1, fulfillmentStatus: 1, total: 1 } })
+      .sort({ createdAt: -1 }).limit(6).toArray(),
+  ]);
+  const count = (key: string): number => totals?.[key]?.[0]?.n ?? 0;
+  return { products: count("all"), active: count("active"), empty: count("empty"),
+    review: count("review"), issues: count("issues"), available, reserved, delivered, pending, deliveries,
+    recent: recent.map(o => ({ id: String(o._id).slice(-8), date: o.createdAt.toISOString(),
+      payment: String(o.paymentStatus), delivery: String(o.fulfillmentStatus), total: Number(o.total) })) };
+}

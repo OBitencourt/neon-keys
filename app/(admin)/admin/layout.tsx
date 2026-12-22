@@ -1,3 +1,4 @@
+import AdminShell from "@/src/components/admin/adminShell";
 import { redirect, notFound } from "next/navigation";
 import { getAdminAccess } from "@/src/lib/admin/acess";
 
@@ -16,9 +17,5 @@ export default async function AdminLayout({
     notFound();
   }
 
-  return (
-    <main className="min-h-screen bg-black text-neon-white">
-      {children}
-    </main>
-  );
+  return <AdminShell>{children}</AdminShell>;
 }

@@ -6,6 +6,7 @@ export type EnebaCatalogProduct = {
   id: string;
   name: string;
   slug: string;
+  isSellable: boolean;
   drm: {
     slug: string;
   } | null;
@@ -33,6 +34,7 @@ const SEARCH_PRODUCTS = `
         id
         name
         slug
+        isSellable
         drm {
           slug
         }
@@ -62,7 +64,14 @@ export async function searchEnebaCatalog(
     first: 20,
   });
 
-  return response.S_products.edges.map((edge) => edge.node);
+  return catalogItems(response);
+}
+
+function catalogItems(response: SearchResponse) {
+  return response.S_products.edges.flatMap(({ node }) => {
+    if (!node?.id || !node.name) return [];
+    return [{ ...node, regions: (node.regions ?? []).filter((region) => region?.code) }];
+  });
 }
 
 export async function listEnebaSandboxProducts() {
@@ -74,6 +83,7 @@ export async function listEnebaSandboxProducts() {
             id
             name
             slug
+            isSellable
             drm { slug }
             regions { code }
             type { value }
@@ -91,5 +101,5 @@ export async function listEnebaSandboxProducts() {
     };
   }>(query);
 
-  return response.S_products.edges.map(({ node }) => node);
+  return catalogItems(response);
 }

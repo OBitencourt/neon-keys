@@ -1,15 +1,10 @@
-import type { RegionInput, RegionKey } from "@/src/config/regions";
+import { isWorldwide, type RegionInput, type RegionKey } from "@/src/config/regions";
 
 export type MatchStatus = "match" | "review" | "mismatch";
 
+// Não remover símbolos de edição (por exemplo, "+" ou "++") ou alfabetos não latinos.
 export function normalizeValue(value: string): string {
-  return value
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim()
-    .replace(/\s+/g, " ");
+  return value.normalize("NFC").toLowerCase().trim().replace(/\s+/g, " ");
 }
 
 export function getPlatformMatch(
@@ -18,7 +13,8 @@ export function getPlatformMatch(
 ): boolean {
   if (!enebaDrm) return false;
 
-  return normalizeValue(neonPlatform) === normalizeValue(enebaDrm);
+  const platform = normalizeValue(neonPlatform).replace(/[ _-]+/g, " ");
+  return Boolean(platform.trim()) && platform === normalizeValue(enebaDrm).replace(/[ _-]+/g, " ");
 }
 
 // Códigos que consideramos equivalentes
@@ -36,46 +32,20 @@ export function getRegionMatch(
   neonRegion: RegionInput,
   enebaRegions: string[],
 ): MatchStatus {
-  const remote = new Set(enebaRegions.map(normalizeValue));
+  const codes = enebaRegions.map((code) => normalizeValue(code).replace(/[_-]/g, " "));
+  if (!codes.length) return "review";
+  const global = codes.some((code) => REGION_ALIASES.GLOBAL?.includes(code));
+  if (isWorldwide(neonRegion)) return global && codes.length === 1 ? "match" : "review";
+  if (global) return "mismatch";
 
-  if (remote.size === 0) {
-    return "review";
-  }
-
-  // Regiões personalizadas dependem de verificação
-  // das restrições individuais de países.
-  if (neonRegion.regionPreset === "CUSTOM") {
-    return "review";
-  }
-
-  const hasCustomRestrictions =
-    (neonRegion.includedCountries?.length ?? 0) > 0 ||
-    (neonRegion.excludedCountries?.length ?? 0) > 0;
-
-  if (hasCustomRestrictions) {
+  // Sem a lista de países da Eneba, mesmo um alias idêntico exige revisão.
+  if (neonRegion.regionPreset === "CUSTOM" || neonRegion.includedCountries?.length) {
     return "review";
   }
 
   const aliases = REGION_ALIASES[neonRegion.regionPreset] ?? [];
-
-  if (aliases.some((alias) => remote.has(normalizeValue(alias)))) {
-    return "match";
-  }
-
-  // "Europe" pode incluir países que não pertencem
-  // à UE, ao EEE ou aos países nórdicos.
-  if (
-    ["EU", "EEA", "NORDICS"].includes(neonRegion.regionPreset) &&
-    remote.has("europe")
-  ) {
-    return "review";
-  }
-
-  // Uma chave Global pode cobrir uma região menor,
-  // mas a compatibilidade precisa ser confirmada.
-  if (neonRegion.regionPreset === "GLOBAL") {
-    return "review";
-  }
-
-  return "mismatch";
+  const european = ["EU", "EEA", "NORDICS"].includes(neonRegion.regionPreset);
+  return codes.every((code) => aliases.includes(code) || (european && code === "europe"))
+    ? "review"
+    : "mismatch";
 }

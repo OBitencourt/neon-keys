@@ -1,4 +1,5 @@
 import "server-only";
+import { z } from "zod";
 import { enebaGraphQL } from "@/src/lib/eneba/client";
 
 const CREATE_AUCTION = `
@@ -25,17 +26,25 @@ type CreateAuctionInput = {
   stock: number;
 };
 
+export function canCreateSandboxAuction() {
+  return process.env.ENEBA_ENV === "sandbox" &&
+    process.env.VERCEL_ENV !== "production" &&
+    process.env.ENEBA_ALLOW_SANDBOX_CREATION === "true";
+}
+
 export async function createEnebaAuction({
   enebaProductId,
   price,
   stock,
 }: CreateAuctionInput) {
-  if (process.env.ENEBA_ENV !== "sandbox") {
+  if (!canCreateSandboxAuction()) {
     throw new Error("Auction creation restricted to sandbox");
   }
 
   if (
-    !Number.isFinite(price) ||
+    !z.uuid().safeParse(enebaProductId).success ||
+    !Number.isSafeInteger(Math.round(price * 100)) ||
+    Math.round(price * 100) / 100 !== price ||
     price <= 0 ||
     !Number.isSafeInteger(stock) ||
     stock <= 0
@@ -49,6 +58,7 @@ export async function createEnebaAuction({
       input: {
         productId: enebaProductId,
         enabled: false,
+        wholesale: false,
         declaredStock: stock,
         price: {
           amount: Math.round(price * 100),
@@ -61,9 +71,9 @@ export async function createEnebaAuction({
   const result = response.S_createAuction;
 
   if (
-    !result?.success ||
-    !result.auctionId ||
-    !result.actionId
+    result?.success !== true ||
+    !result.auctionId || !z.uuid().safeParse(result.auctionId).success ||
+    !result.actionId || !z.uuid().safeParse(result.actionId).success
   ) {
     throw new Error("Eneba did not confirm auction initiation");
   }

@@ -3,6 +3,8 @@ import { getAdminAccess } from "@/src/lib/admin/acess";
 import { Types } from "mongoose";
 
 import { connectDB } from "@/src/lib/mongodb";
+import { presentProduct } from "@/src/lib/admin/catalog";
+import { availableQuantities } from "@/src/lib/inventory/availability";
 import { ProductModel } from "@/src/models/product";
 import EditProductForm from "@/src/components/admin/editProductForm";
 import { REGION_KEYS, type RegionKey } from "@/src/config/regions";
@@ -30,8 +32,16 @@ export default async function EditProductPage({ params }: PageProps) {
     notFound();
   }
 
+  const quantities = await availableQuantities([product._id]);
+  const inventory = presentProduct({
+    _id: id, name: product.name, platform: product.platform, region: product.region,
+    salePrice: product.salePrice, status: product.status, eneba: product.eneba,
+    counts: {}, available: quantities.get(id) ?? 0,
+  });
+
   return (
     <EditProductForm
+      inventory={inventory}
       product={{
         id: product._id.toString(),
         name: product.name,
