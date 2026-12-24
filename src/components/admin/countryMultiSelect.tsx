@@ -15,7 +15,7 @@ interface CountryMultiSelectProps {
 
 const names =
   typeof Intl !== "undefined" && "DisplayNames" in Intl
-    ? new Intl.DisplayNames(["en"], { type: "region" })
+    ? new Intl.DisplayNames(["pt-PT"], { type: "region" })
     : null;
 
 function countryName(code: string) {
@@ -32,7 +32,7 @@ export default function CountryMultiSelect({
   value,
   options,
   onChange,
-  placeholder = "Search country...",
+  placeholder = "Pesquisar país…",
   inputClass,
   labelClass,
 }: CountryMultiSelectProps) {
@@ -78,7 +78,7 @@ export default function CountryMultiSelect({
               key={code}
               type="button"
               onClick={() => toggle(code)}
-              title={`Remove ${countryName(code)}`}
+              title={`Remover ${countryName(code)}`}
               className="rounded-full border border-neon-pink/40 bg-neon-pink/10 px-2.5 py-1 text-xs text-neon-white transition hover:bg-neon-pink/25"
             >
               {code} ✕
@@ -89,7 +89,7 @@ export default function CountryMultiSelect({
             onClick={() => onChange([])}
             className="px-2 text-xs text-neon-gray underline hover:text-neon-pink"
           >
-            Clear
+            Limpar
           </button>
         </div>
       )}
@@ -108,7 +108,7 @@ export default function CountryMultiSelect({
       {open && (
         <ul className="absolute z-20 mt-1 max-h-60 w-full overflow-y-auto rounded-xl border border-white/10 bg-zinc-950 py-1 shadow-xl">
           {filtered.length === 0 && (
-            <li className="px-4 py-2 text-sm text-neon-gray">No countries found</li>
+            <li className="px-4 py-2 text-sm text-neon-gray">Nenhum país encontrado</li>
           )}
           {filtered.map(({ code, name }) => (
             <li key={code}>

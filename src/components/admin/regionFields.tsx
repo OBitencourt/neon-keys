@@ -1,5 +1,6 @@
 "use client";
 
+import { label as pt } from "./labels";
 import { useMemo } from "react";
 import CountryMultiSelect from "./countryMultiSelect";
 import {
@@ -83,15 +84,15 @@ export default function RegionFields({
   return (
     <div className="space-y-4">
       <div>
-        <label className={labelClass}>Activation Region *</label>
+        <label className={labelClass}>Região de ativação *</label>
         <select
           className={inputClass}
           value={value.regionPreset}
           onChange={(e) => changePreset(e.target.value as RegionKey)}
         >
-          {Object.entries(REGION_PRESETS).map(([key, preset]) => (
+          {Object.keys(REGION_PRESETS).map((key) => (
             <option key={key} value={key}>
-              {preset.label}
+              {pt(key)}
             </option>
           ))}
         </select>
@@ -99,11 +100,11 @@ export default function RegionFields({
 
       {!isGlobal && (
         <CountryMultiSelect
-          label={isCustom ? "Allowed Countries" : "Extra Countries (optional)"}
+          label={isCustom ? "Países permitidos" : "Países adicionais (opcional)"}
           hint={
             isCustom
-              ? "Pick every country where the key can be activated."
-              : "Add countries that are not part of the selected region."
+              ? "Selecione todos os países onde a chave pode ser ativada."
+              : "Adicione países fora da região selecionada."
           }
           value={value.includedCountries}
           options={extraOptions}
@@ -114,8 +115,8 @@ export default function RegionFields({
       )}
 
       <CountryMultiSelect
-        label="Excluded Countries"
-        hint="Removed from the allowed list above."
+        label="Países excluídos"
+        hint="Removidos da lista de países permitidos."
         value={value.excludedCountries}
         options={excludeOptions}
         onChange={(excluded) => onChange({ ...value, excludedCountries: excluded })}
@@ -125,8 +126,8 @@ export default function RegionFields({
 
       <p className="text-xs text-neon-gray">
         {isWorldwide(value)
-          ? "Worldwide — no country restrictions."
-          : `${total} allowed countr${total === 1 ? "y" : "ies"}.`}
+          ? "Mundial — sem restrições por país."
+          : `${total} ${total === 1 ? "país permitido" : "países permitidos"}.`}
       </p>
     </div>
   );

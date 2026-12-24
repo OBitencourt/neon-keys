@@ -26,8 +26,8 @@ export async function registerEnebaCallback(
 
   const authorization = process.env.ENEBA_CALLBACK_TOKEN;
 
-  if (!authorization) {
-    throw new Error("ENEBA_CALLBACK_TOKEN is missing");
+  if (!authorization?.trim() || authorization.length > 255) {
+    throw new Error("Invalid Sandbox callback authorization");
   }
 
   const parsedUrl = new URL(url);

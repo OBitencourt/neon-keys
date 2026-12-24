@@ -27,8 +27,30 @@ function update(doc, change) {
   for (const field of Object.keys(change.$unset ?? {})) delete doc[field];
 }
 
+let receipts, queueChanges, gate = Promise.resolve();
+const fakeDb = {
+  collection(name) {
+    assert.equal(name, "enebaorders");
+    return {
+      async findOne({ _id }) { return receipts.find(d => d._id === _id); },
+      async insertOne(entry, options) {
+        assert.equal(options.session, session);
+        if (receipts.some(d => d._id === entry._id)) throw duplicate();
+        receipts.push(entry);
+      },
+      async updateOne({ _id }, change) { update(receipts.find(d => d._id === _id), change); },
+    };
+  },
+};
 const session = {
   async withTransaction(work) {
+    // Serializar o simulador de transações. Não reproduz os bloqueios do Atlas.
+    const previous = gate;
+    let unlock;
+    gate = new Promise(resolve => { unlock = resolve; });
+    await previous;
+    const savedReceipts = receipts.map(doc => ({ ...doc }));
+    const savedChanges = [...queueChanges];
     const savedProducts = products.map((doc) => ({ ...doc }));
     const savedOrders = orders.map((doc) => ({ ...doc }));
     const savedKeys = keys.map((doc) => ({ ...doc }));
@@ -36,17 +58,20 @@ const session = {
     try {
       return await work(this);
     } catch (error) {
+      receipts = savedReceipts;
+      queueChanges = savedChanges;
       products = savedProducts;
       orders = savedOrders;
       keys = savedKeys;
       reservations = savedReservations;
       throw error;
-    }
+    } finally { unlock(); }
   },
   async endSession() {},
 };
 
 const ProductKeyModel = {
+  countDocuments(filter) { return { session: () => keys.filter(sift(filter)).length }; },
   async insertMany(rows, options) {
     assert.equal(options.session, session);
     for (const row of rows) {
@@ -135,6 +160,12 @@ const OrderModel = {
 };
 
 const ProductModel = {
+  async updateOne(filter, change, options) {
+    assert.equal(options.session, session);
+    assert.equal(change.$inc["eneba.stockSync.revision"], 1);
+    assert.equal(change.$set["eneba.stockSync.pending"], true);
+    queueChanges.push(String(filter._id));
+  },
   async create([row], options) {
     assert.equal(options.session, session);
     const game = { ...row, _id: new ObjectId() };
@@ -156,7 +187,7 @@ const load = createJiti(import.meta.url, {
   tsconfigPaths: true,
   virtualModules: {
     "server-only": {},
-    "@/src/lib/mongodb": { connectDB: async () => {} },
+    "@/src/lib/mongodb": { connectDB: async () => fakeDb },
     "@/src/models/product": { ProductModel },
     "@/src/models/order": { OrderModel },
     "@/src/models/productKey": { ProductKeyModel },
@@ -194,6 +225,8 @@ beforeEach(() => {
     expiresAt: new Date(Date.now() + 60_000),
   };
   failRead = false;
+  receipts = [];
+  queueChanges = [];
   orders = [];
   products = [];
   reservations = [];
@@ -402,18 +435,10 @@ test("callbacks Eneba simulados mantêm RESERVE, PROVIDE e CANCEL idempotentes",
   const { POST } = route("../app/api/eneba/declared-stock/route.ts", env, {
     "@/src/lib/eneba/account": sellerAccount,
     "next/server": { NextResponse: Response },
-    "@/src/lib/mongodb": { connectDB: async () => {} },
-    "@/src/lib/inventory/reservations": { reserveKeys, deliverKeys, releaseKeys },
-    "@/src/models/inventoryReservation": {
-      InventoryReservationModel: { findOne: (filter) => reservations.find(sift(filter)) },
-    },
-    "@/src/models/product": {
-      ProductModel: {
-        findOne: () => ({ select: () => ({ _id: input.productId }) }),
-        findById: () => ({ select: () => ({ eneba: { ...sandboxSeller, auctionId } }) }),
-      },
-    },
+    "@/src/lib/eneba/callbacks": load("../src/lib/eneba/callbacks.ts"),
   });
+  products.push({ _id: new ObjectId(input.productId), source: "manual", type: "Game", status: "active",
+    salePrice: 1, eneba: { ...sandboxSeller, auctionId, status: "published", syncEnabled: true } });
   const send = (action, orderId, originalOrderId = null) => POST(new Request("https://example.invalid/", {
     method: "POST",
     headers: { authorization: "Bearer " + env.ENEBA_CALLBACK_TOKEN },
@@ -1846,4 +1871,332 @@ test("cadastro local com Eneba sem candidato guarda opção pendente e chaves no
   assert.deepEqual(data.eneba, { syncEnabled: true, productId: null, status: "pending" });
   assert.equal(data.keys, undefined);
   assert.equal(products[0].eneba.status, "pending");
+});
+
+const callbacks = load("../src/lib/eneba/callbacks.ts");
+
+function callbackFixture() {
+  const market = products.map(p => {
+    p.eneba = { ...sandboxSeller, auctionId: randomUUID(), status: "published", syncEnabled: true };
+    return { auctionId: p.eneba.auctionId, keyCount: keys.filter(k => String(k.productId) === String(p._id)).length,
+      price: { amount: Math.round(p.salePrice * 100), currency: "EUR" } };
+  });
+  const id = randomUUID();
+  const send = (action, orderId = id, originalOrderId = null, auctions = market) =>
+    callbacks.processCallback(callbacks.callbackSchema.parse({ action, orderId, originalOrderId, auctions }), sandboxSeller.accountRef);
+  return { send, id, market };
+}
+
+test("Eneba usa três dias úteis UTC, sem renovar a reserva", () => {
+  assert.equal(callbacks.reservationDeadline(new Date("2026-12-18T18:11:10Z")).toISOString(), "2026-12-23T18:11:10.000Z");
+  assert.equal(callbacks.reservationDeadline(new Date("2026-12-19T18:11:10Z")).toISOString(), "2026-12-23T18:11:10.000Z");
+});
+
+test("lote Eneba com dois anúncios e três unidades repete por ambos os IDs sem nova entrega", async () => {
+  paymentFixture().addProduct();
+  const { send, id, market } = callbackFixture();
+  const alias = randomUUID();
+  assert.ok((await send("RESERVE")).success);
+  const deadlines = reservations.map(r => +r.expiresAt);
+  assert.ok((await send("RESERVE", alias, id, [...market].reverse())).success);
+  assert.deepEqual(reservations.map(r => +r.expiresAt), deadlines);
+  assert.equal(reservations.length, 2);
+  assert.equal(keys.filter(k => k.status === "reserved").length, 3);
+  assert.equal((await send("RESERVE", id, null, [market[0]])).success, false);
+  await assert.rejects(send("PROVIDE", alias, randomUUID()));
+  const [a, b] = await Promise.all([send("PROVIDE", alias), send("PROVIDE", id)]);
+  assert.deepEqual(a.auctions, b.auctions);
+  assert.equal(a.orderId, alias);
+  assert.equal(new Set(a.auctions.flatMap(row => row.keys.map(key => key.value))).size, 3);
+  await Promise.all([send("CANCEL", alias), send("CANCEL", id)]);
+  assert.ok(keys.every(k => k.status === "delivered"));
+  assert.equal(queueChanges.length, 4);
+  await assert.rejects(send("PROVIDE"));
+});
+
+test("Eneba recusa o lote completo por falta de stock, preço errado ou duplicação", async () => {
+  paymentFixture().addProduct();
+  const { send, market } = callbackFixture();
+  assert.throws(() => send("RESERVE", randomUUID(), null, [market[0], market[0]]));
+  market[0].price.amount++;
+  assert.equal((await send("RESERVE", randomUUID())).success, false);
+  market[0].price.amount--;
+  const removed = keys.pop();
+  assert.equal((await send("RESERVE")).success, false);
+  keys.push(removed);
+  assert.equal((await send("RESERVE")).success, false);
+  assert.equal(reservations.length, 0);
+  assert.equal(queueChanges.length, 0);
+  assert.ok(keys.every(k => k.status === "available"));
+});
+
+test("rollback no segundo anúncio reverte reservas, pedido e fila", async t => {
+  paymentFixture().addProduct();
+  const { send } = callbackFixture();
+  const save = ProductModel.updateOne;
+  t.mock.method(ProductModel, "updateOne", async (...args) => {
+    if (queueChanges.length) throw new Error("transaction failure");
+    return save(...args);
+  });
+  await assert.rejects(send("RESERVE"), /transaction failure/);
+  assert.equal(receipts.length + reservations.length + queueChanges.length, 0);
+  assert.ok(keys.every(k => k.status === "available"));
+});
+
+test("Stripe e Eneba disputam a última chave no simulador transacional", async () => {
+  const pay = paymentFixture();
+  const { send } = callbackFixture();
+  const [stripe, reserve] = await Promise.all([pay.send(), send("RESERVE")]);
+  assert.equal(Number(stripe.status === 200) + Number(reserve.success), 1);
+  assert.equal(reservations.length, 1);
+  assert.equal(keys[0].status, "reserved");
+  assert.equal(queueChanges.length, 1);
+});
+
+test("dois RESERVE concorrentes, repetição e cancelamento em paralelo", async () => {
+  paymentFixture();
+  const { send, id } = callbackFixture();
+  const [a, b, replay] = await Promise.all([send("RESERVE"), send("RESERVE", randomUUID()), send("RESERVE", randomUUID(), id)]);
+  assert.equal(a.success, true);
+  assert.equal(b.success, false);
+  assert.equal(replay.success, true);
+  await Promise.all([send("CANCEL"), send("CANCEL")]);
+  assert.equal(keys[0].status, "available");
+  assert.equal(queueChanges.length, 2);
+  assert.equal((await send("RESERVE")).success, false);
+});
+
+test("CANCEL antecipado bloqueia uma reserva tardia e PROVIDE sem pedido não entrega", async () => {
+  paymentFixture();
+  const { send } = callbackFixture();
+  await assert.rejects(send("PROVIDE"));
+  await send("CANCEL");
+  assert.equal((await send("RESERVE")).success, false);
+  assert.equal(keys[0].status, "available");
+  assert.equal(queueChanges.length, 0);
+});
+
+test("expiração de uma linha Eneba liberta a encomenda inteira na mesma transação", async () => {
+  paymentFixture().addProduct();
+  const { send } = callbackFixture();
+  await send("RESERVE");
+  expire();
+  const result = await recoverExpiredReservations({ productId: String(reservations[0].productId) });
+  assert.equal(result.released, 1);
+  assert.ok(keys.every(k => k.status === "available"));
+  assert.equal(queueChanges.length, 4);
+  await assert.rejects(send("PROVIDE"));
+});
+
+test("reenvio após falha de leitura mantém a entrega original e não volta a retirar stock", async () => {
+  paymentFixture();
+  const { send } = callbackFixture();
+  await send("RESERVE");
+  failRead = true;
+  await assert.rejects(send("PROVIDE"));
+  assert.equal(keys[0].status, "delivered");
+  failRead = false;
+  assert.equal((await send("PROVIDE")).auctions.length, 1);
+  assert.equal(queueChanges.length, 2);
+});
+
+test("pagamento Stripe em processamento mantém a reserva e só a entrega altera a fila", async () => {
+  const pay = paymentFixture();
+  await pay.send();
+  const intent = [...pay.intents.values()][0];
+  assert.equal(queueChanges.length, 1);
+  intent.status = "processing";
+  await pay.action("cancel");
+  assert.equal(keys[0].status, "reserved");
+  assert.equal(queueChanges.length, 1);
+  intent.status = "succeeded";
+  intent.amount_received = intent.amount;
+  await pay.notify("payment_intent.succeeded");
+  await pay.notify("payment_intent.succeeded");
+  assert.equal(queueChanges.length, 2);
+  assert.equal(keys[0].status, "delivered");
+});
+
+function stockFixture() {
+  const env = { ENEBA_AUTH_ID: "synthetic", ENEBA_ENV: "sandbox", ENEBA_ALLOW_SANDBOX_STOCK_SYNC: "true" };
+  const mapping = { ...sandboxSeller, status: "published", syncEnabled: true,
+    productId: randomUUID(), auctionId: randomUUID(), stockSync: { revision: 1, pending: true } };
+  const product = { _id: input.productId, type: "Game", source: "manual", status: "active", eneba: mapping };
+  const remote = { id: mapping.auctionId, product: { id: mapping.productId }, declaredStock: 5, onHand: 50, status: "ACTIVE" };
+  const state = { reads: 0, writes: [], owners: 1 };
+  const job = mapping.stockSync;
+  const matches = filter => sift(filter)(product);
+  function patch(change) {
+    for (const [k,v] of Object.entries(change.$set ?? {})) job[k.split(".").at(-1)] = v;
+    for (const k of Object.keys(change.$unset ?? {})) delete job[k.split(".").at(-1)];
+  }
+  const store = {
+    async findOneAndUpdate(filter, change) {
+      if (!matches(filter)) return null;
+      patch(change);
+      return structuredClone(product);
+    },
+    countDocuments: async () => state.owners,
+    findOne: async filter => matches(filter) ? product : null,
+    async updateOne(filter, change) {
+      if (!matches(filter)) return { matchedCount: 0 };
+      patch(change);
+      return { matchedCount: 1 };
+    },
+  };
+  const db = { databaseName: "neonkeys-staging", collection(name) {
+    if (name === "products") return store;
+    assert.equal(name, "productkeys");
+    return { async countDocuments(filter) {
+      assert.equal(filter.status, "available");
+      assert.equal(filter.deliveredAt, null);
+      assert.equal(filter.reservationItemId, null);
+      return 2;
+    } };
+  } };
+  const service = route("../src/lib/eneba/stockQueue.ts", env, {
+    "server-only": {}, "./account": sellerAccount, "@/src/lib/mongodb": { getDb: () => db },
+    "./stock": { sellerStock: async () => {
+      state.reads++;
+      if (state.stale) job.revision++;
+      return { auctions: [structuredClone(remote)] };
+    } },
+    "./client": { enebaGraphQL: async (query, { input }) => {
+      state.writes.push({ query, input });
+      if (state.change) job.revision++;
+      if (!state.offline) remote.declaredStock = input.statuses[0].declaredStock;
+      if (state.offline || state.timeout) throw new Error("timeout");
+      return { P_updateDeclaredStock: { success: true } };
+    } },
+  });
+  return { ...service, product, remote, state, env, job, db };
+}
+
+test("fila desativada por omissão e bloqueada em Production ou noutra conta", async () => {
+  const f = stockFixture();
+  delete f.env.ENEBA_ALLOW_SANDBOX_STOCK_SYNC;
+  await assert.rejects(f.processStockQueue());
+  f.env.ENEBA_ALLOW_SANDBOX_STOCK_SYNC = "true";
+  f.env.VERCEL_ENV = "production";
+  await assert.rejects(f.processStockQueue());
+  f.env.VERCEL_ENV = "preview";
+  f.env.ENEBA_AUTH_ID = "another";
+  assert.equal((await f.processStockQueue()).scanned, 0);
+  assert.equal(f.state.reads, 0);
+});
+
+test("dois processadores, atualização absoluta, resposta perdida e reconciliação sem duplicação", async () => {
+  const f = stockFixture();
+  f.state.timeout = true;
+  const results = await Promise.all([f.processStockQueue(), f.processStockQueue()]);
+  assert.equal(results.reduce((n,r) => n + r.confirmed, 0), 1);
+  assert.equal(f.state.writes.length, 1);
+  assert.match(f.state.writes[0].query, /P_updateDeclaredStock/);
+  const input = f.state.writes[0].input.statuses;
+  assert.equal(input.length, 1);
+  assert.equal(input[0].declaredStock, 2);
+  assert.equal(input[0].auctionId, f.remote.id);
+  assert.equal(f.job.pending, false);
+  f.job.nextAt = new Date(0);
+  assert.equal((await f.processStockQueue()).confirmed, 1);
+  assert.equal(f.state.writes.length, 1);
+});
+
+test("fila recupera concessão expirada, aplica espera crescente e comunica zero para inativo", async () => {
+  const f = stockFixture();
+  Object.assign(f.job, { lock: "abandoned", lockUntil: new Date(0) });
+  f.product.status = "inactive";
+  f.state.offline = true;
+  assert.equal((await f.processStockQueue()).failed, 1);
+  assert.ok(f.job.pending);
+  assert.equal(f.job.failures, 1);
+  assert.equal((await f.processStockQueue()).scanned, 0);
+  assert.ok(f.retryDelay(1) > f.retryDelay(0));
+  assert.equal(f.retryDelay(99), 3600000);
+  f.state.offline = false;
+  f.job.nextAt = new Date(0);
+  assert.equal((await f.processStockQueue()).confirmed, 1);
+  assert.equal(f.remote.declaredStock, 0);
+  assert.equal(f.job.failures, 0);
+});
+
+test("nova versão antes ou durante a mutação fica pendente", async () => {
+  for (const step of ["stale", "change"]) {
+    const f = stockFixture();
+    f.state[step] = true;
+    assert.equal((await f.processStockQueue(1)).superseded, 1);
+    assert.ok(f.job.pending);
+    assert.equal(f.state.writes.length, step === "stale" ? 0 : 1);
+  }
+});
+
+test("fila recusa ativar Declared Stock, anúncio ambíguo ou produto divergente", async () => {
+  for (const step of ["conventional", "duplicate", "mismatch"]) {
+    const f = stockFixture();
+    if (step === "conventional") f.remote.declaredStock = null;
+    if (step === "duplicate") f.state.owners++;
+    if (step === "mismatch") f.remote.product.id = randomUUID();
+    assert.equal((await f.processStockQueue()).failed, 1);
+    assert.equal(f.state.writes.length, 0);
+    assert.ok(f.job.pending);
+  }
+});
+
+test("reserva Eneba recupera stock vencido na disputa sem libertar reservas de pagamento", async () => {
+  paymentFixture();
+  const { send } = callbackFixture();
+  await send("RESERVE");
+  expire();
+  assert.ok((await send("RESERVE", randomUUID())).success);
+  assert.equal(reservations[0].releaseReason, "expired");
+  assert.equal(reservations[1].status, "reserved");
+  assert.equal(queueChanges.length, 3);
+});
+
+test("rota Eneba recusa Bearer inválido, ambiente Production e pedidos sem linhas", async () => {
+  const env = { ENEBA_ENV: "sandbox", ENEBA_AUTH_ID: "synthetic", ENEBA_CALLBACK_TOKEN: randomUUID() };
+  const { POST } = route("../app/api/eneba/declared-stock/route.ts", env, {
+    "@/src/lib/eneba/account": sellerAccount, "next/server": { NextResponse: Response },
+    "@/src/lib/eneba/callbacks": callbacks,
+  });
+  const send = token => POST(new Request("https://example.invalid/", {
+    method: "POST", headers: { authorization: "Bearer " + token },
+    body: JSON.stringify({ action: "RESERVE", orderId: randomUUID(), auctions: [] }),
+  }));
+  assert.equal((await send(randomUUID())).status, 401);
+  assert.equal((await send(env.ENEBA_CALLBACK_TOKEN)).status, 400);
+  env.VERCEL_ENV = "production";
+  assert.equal((await send(env.ENEBA_CALLBACK_TOKEN)).status, 401);
+  assert.equal(receipts.length, 0);
+});
+
+test("desativação de um anúncio publicado agenda stock na transação sem editar a associação", async () => {
+  const env = { ENEBA_ENV: "sandbox", ENEBA_AUTH_ID: "synthetic" };
+  const marks = [];
+  const { PATCH } = route("../app/api/admin/products/[id]/route.ts", env, {
+    "next/server": { NextResponse: Response },
+    "@/src/lib/admin/acess": { getAdminAccess: () => ({ isAdmin: true }) },
+    "@/src/lib/mongodb": { connectDB() {} },
+    "@/src/models/product": { ProductModel: { updateOne(filter, change, options) {
+      assert.equal(options.session, session);
+      assert.equal(filter["eneba.status"], "published");
+      assert.deepEqual(Object.keys(change.$set), ["status"]);
+      assert.equal(change.$set.status, "inactive");
+      return { matchedCount: 1 };
+    } } },
+    "@/src/models/productKey": { ProductKeyModel },
+    "@/src/lib/inventory/reservations": inventory,
+    "@/src/lib/inventory/stockChange": { markStockChanged(id, transaction) {
+      assert.equal(transaction, session);
+      marks.push(id);
+    } },
+    "@/src/lib/eneba/account": sellerAccount, "@/src/lib/eneba/commercialReview": {},
+    "@/src/config/regions": {}, "@/src/schemas/adminProducts": {},
+  });
+  const res = await PATCH(new Request("https://example.invalid/api/admin/products/test", {
+    method: "PATCH", headers: { origin: "https://example.invalid" },
+    body: JSON.stringify({ deactivate: true, salePrice: 42 }),
+  }), { params: { id: input.productId } });
+  assert.equal(res.status, 200);
+  assert.deepEqual(marks, [input.productId]);
 });

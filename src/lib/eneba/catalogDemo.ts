@@ -25,6 +25,7 @@ export const demoListings = [
   game("grove", "Copper Grove", "uplay", "europe", 790),
   game("moon", "Low Moon", "steam", "row", 620),
   game("relay", "Night Relay", "windows_store", "latam", 545),
+  game("drift", "Drift Horizon", "steam", "latam", 875),
   game("fields", "Sky Fields", "giants software", "global", 850, "GAME", "INACTIVE"),
   game("circuit", "Circuit Seven", "steam", "turkey", 1300, "GAME", "BLOCKED"),
   game("rift", "Rift Credits", "riot games", "united_states", 750, "GAME_POINTS"),

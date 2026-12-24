@@ -43,9 +43,9 @@ export function platformFor(drm?: string) {
 
 export function regionFor(codes: string[]): RegionInput | null {
   if (codes.length !== 1) return null;
-  const code = normalized(codes[0]).replace(/[_-]/g, " ");
-  if (code === "global") return { regionPreset: "GLOBAL" };
-  const iso = countries.get(code);
+  const code = normalized(codes[0]).replace(/[ _-]+/g, " ");
+  if (code === "global" || code === "worldwide") return { regionPreset: "GLOBAL" };
+  const iso = countries.get(code) ?? [...countries.values()].find(c => c === code.toUpperCase());
   if (iso && isCountryCode(iso)) return { regionPreset: "CUSTOM", includedCountries: [iso] };
   // Europe, LATAM e ROW não provam cobertura de países.
   return null;
@@ -96,8 +96,19 @@ export function buildPlan(rows: Listing[], destination: Destination[], scope: Sc
     if (action === "unchanged" && (current?.eneba?.referenceCents !== row.price.amount ||
         current?.eneba?.commercialStatus !== row.status)) action = "updateMetadata";
 
+    // Uma região desconhecida admite recolha de metadados. Uma identidade incerta não.
+    const reviewDraft = action === "review" && !current && !!platform &&
+      row.blocked === false && row.hidden === false &&
+      ["ACTIVE", "INACTIVE", "DISABLED"].includes(row.status) &&
+      reasons.every(r => ["verifyRegion", "checkListing", "verifyVisibility", "onHold"].includes(r));
+    if (action === "review" && current?.eneba?.imported && plan.action === "unchanged" &&
+        current.eneba.referenceCents === row.price?.amount && current.eneba.commercialStatus === row.status &&
+        reasons.every(r => ["verifyRegion", "checkListing", "verifyVisibility", "onHold"].includes(r))) {
+      action = "unchanged";
+    }
+    const canImport = reviewDraft || action === "createDraft" || action === "updateMetadata";
     return {
-      action, reasons, linked: Boolean(current), platform, region,
+      action, reasons, canImport, reviewDraft, linked: Boolean(current), platform, region,
       name: String(candidate.name ?? ""), drm: String(candidate.drm ?? ""),
       regions: (candidate.regions ?? []) as string[], type: String(candidate.type ?? ""),
       auctionId: row.id, productId: row.product?.id, referencePrice: row.price?.amount,
@@ -111,17 +122,25 @@ export function buildPlan(rows: Listing[], destination: Destination[], scope: Sc
 export type ImportRow = ReturnType<typeof buildPlan>[number];
 
 export function draftFor(row: ImportRow) {
-  if (!row.region || !row.platform || row.action !== "createDraft") throw new Error("Review required");
+  if (!row.platform || (row.action !== "createDraft" && !row.reviewDraft)) throw new Error("Review required");
+  const region = row.region ?? { regionPreset: "CUSTOM" as const, includedCountries: [] };
   const { environment, accountRef, productId } = row.reference;
   const suffix = createHash("sha256").update(JSON.stringify([environment, accountRef, productId])).digest("hex");
   return {
     slug: "eneba-" + suffix, name: row.name, platform: row.platform,
     source: "manual", type: "Game", status: "inactive", salePrice: 0,
-    region: regionLabel(row.region), ...row.region, allowedCountries: storedAllowedCountries(row.region),
+    region: row.region ? regionLabel(region) : "Pending", ...region,
+    allowedCountries: storedAllowedCountries(region),
     eneba: {
       ...row.reference, syncEnabled: false, status: "unpublished", imported: true,
       referenceCents: row.referencePrice, commercialStatus: row.commercialStatus,
       drm: row.drm, regionCodes: row.regions,
+      commercialApproved: false,
+      reviewReasons: [
+        ...(!row.region ? ["verifyRegion", "activationCountries"] : []),
+        ...(row.reasons.includes("checkListing") ? ["checkListing"] : []),
+        "edition", "missingContent", "verifyAssociation",
+      ],
     },
   };
 }
@@ -143,7 +162,7 @@ export async function importCatalog(rows: Listing[], scope: Scope, store: Catalo
   const ids = new Set(selection);
   const selected = plan.filter((p) => ids.has(p.auctionId));
   if (!ids.size || ids.size !== selection?.length || selected.length !== ids.size ||
-      selected.some((p) => !["createDraft", "updateMetadata", "unchanged"].includes(p.action))) {
+      selected.some((p) => !p.canImport && p.action !== "unchanged")) {
     throw new Error("Invalid selection");
   }
 
@@ -152,7 +171,7 @@ export async function importCatalog(rows: Listing[], scope: Scope, store: Catalo
   for (const row of selected) {
     if (row.action === "unchanged") continue;
     try {
-      if (row.action === "createDraft") await store.create(draftFor(row));
+      if (row.action === "createDraft" || row.reviewDraft) await store.create(draftFor(row));
       else {
         const previous = destination.find((p) => p.eneba?.auctionId === row.auctionId &&
           p.eneba?.accountRef === scope.accountRef && p.eneba?.environment === scope.environment);

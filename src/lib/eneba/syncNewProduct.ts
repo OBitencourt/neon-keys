@@ -91,7 +91,10 @@ export async function syncNewProductToEneba(
       }, {
         $set: {
           "eneba.status": result.status,
-          ...(result.status === "published" ? { "eneba.lastSyncedAt": new Date() } : {}),
+          ...(result.status === "published" ? {
+            "eneba.lastSyncedAt": new Date(), "eneba.stockSync.pending": true,
+            "eneba.stockSync.nextAt": new Date(),
+          } : {}),
         },
         ...(result.status === "failed" && recordIssue("rejected")),
         ...(result.status === "needs_review" && recordIssue("check_listing")),

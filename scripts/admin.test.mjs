@@ -137,3 +137,57 @@ test("pré-visualização sem escrita, gravação condicional e recusa após edi
   assert.equal((await api.request(input)).status, 409);
   assert.deepEqual(api.counts(), [3, 1]);
 });
+
+test("revisão comercial, falhas técnicas e fila são filtros independentes", () => {
+  const game = { source: "manual", status: "inactive",
+    eneba: { imported: true, commercialApproved: false, status: "unpublished" } };
+  const filter = name => sift(queryOptions({ filter: name }).match)(game);
+  assert.equal(filter("review"), true);
+  assert.equal(filter("failed"), false);
+  game.eneba.commercialApproved = true;
+  game.eneba.status = "failed";
+  game.eneba.stockSync = { pending: true };
+  assert.equal(filter("review"), false);
+  assert.ok(filter("failed"));
+  assert.ok(filter("pendingStock"));
+});
+
+test("revisão regional exige autorização, confirmação individual e igualdade de origem", async () => {
+  let isAdmin = false;
+  const items = ["1", "2"].map(n => ({ id: n.repeat(24), confirmed: true, revision: new Date(1).toISOString() }));
+  let region = "row";
+  const changes = [];
+  const collection = {
+    findOne(filter) {
+      assert.equal(filter["excludedCountries.0"].$exists, false);
+      assert.equal(filter["eneba.commercialApproved"], false);
+      return { eneba: { regionCodes: [String(filter._id) === items[0].id ? "latam" : region],
+        accountRef: "demo", reviewReasons: ["edition", "verifyRegion", "activationCountries"] } };
+    },
+    updateOne(filter, change) { changes.push(change.$set); return { matchedCount: 1 }; },
+  };
+  const { POST } = makeLoader({
+    "@/src/lib/admin/acess": { getAdminAccess: () => ({ isAdmin }) },
+    "@/src/lib/mongodb": {
+      getDb: () => ({ collection: () => collection }),
+      client: { withSession: work => work({ withTransaction: async task => {
+        try { await task(); } catch (error) { changes.length = 0; throw error; }
+      } }) },
+    },
+  })("../app/api/admin/eneba/regions/route.ts");
+  const send = (rows = items, countries = ["BR", "AR"]) => POST(new Request("https://test.invalid/api/admin/eneba/regions", {
+    method: "POST", headers: { origin: "https://test.invalid", "content-type": "application/json" },
+    body: JSON.stringify({ rows, countries }),
+  }));
+  assert.equal((await send()).status, 403);
+  isAdmin = true;
+  assert.equal((await send([items[0], { ...items[1], confirmed: false }])).status, 400);
+  assert.equal((await send(items, ["XX"])).status, 400);
+  assert.equal((await send()).status, 409);
+  assert.equal(changes.length, 0);
+  region = "latam";
+  assert.equal((await send()).status, 204);
+  assert.equal(changes.length, 2);
+  assert.ok(changes.every(c => !c.status && !c["eneba.commercialApproved"] && !c["eneba.syncEnabled"]));
+  assert.deepEqual(changes[0]["eneba.reviewReasons"], ["edition"]);
+});

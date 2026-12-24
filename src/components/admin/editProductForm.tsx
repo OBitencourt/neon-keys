@@ -1,5 +1,6 @@
 "use client";
 
+import { label as pt } from "./labels";
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -73,12 +74,29 @@ export default function EditProductForm({
     excludedCountries: product.excludedCountries,
   });
 
+  const [approve, setApprove] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
   function update(field: keyof typeof form, value: string) {
     setForm((prev) => ({ ...prev, [field]: value }));
+  }
+
+  async function deactivate() {
+    setSaving(true);
+    setError("");
+    try {
+      const response = await fetch("/api/admin/products/" + product.id, {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ deactivate: true }),
+      });
+      if (!response.ok) throw new Error();
+      setSuccess("Produto desativado localmente. Confirme a sincronização do stock na Eneba.");
+      router.refresh();
+    } catch {
+      setError("Não foi possível desativar. Verifique o estado atual do produto.");
+    } finally { setSaving(false); }
   }
 
   async function handleSave(event: FormEvent<HTMLFormElement>) {
@@ -107,6 +125,7 @@ export default function EditProductForm({
         .filter(Boolean),
       steamAppId: form.steamAppId ? Number(form.steamAppId) : null,
       status: form.status,
+      approveCommercial: approve,
     };
 
     try {
@@ -119,19 +138,20 @@ export default function EditProductForm({
       const contentType = response.headers.get("content-type");
 
       if (!contentType?.includes("application/json")) {
-        throw new Error(`Invalid server response (HTTP ${response.status})`);
+        throw new Error(`Resposta inválida do servidor (HTTP ${response.status})`);
       }
 
       const result = await response.json();
 
       if (!response.ok) {
-        throw new Error(result.error ?? "Could not save product");
+        throw new Error(result.error ?? "Não foi possível guardar o produto");
       }
 
-      setSuccess("Product updated successfully!");
+      setApprove(false);
+      setSuccess("Produto atualizado com sucesso!");
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unexpected error");
+      setError(err instanceof Error ? pt(err.message) : "Erro inesperado");
     } finally {
       setSaving(false);
     }
@@ -144,20 +164,20 @@ export default function EditProductForm({
           href="/admin/products"
           className="mb-6 inline-block text-sm text-neon-gray transition hover:text-neon-pink"
         >
-          ← Back to Products
+          ← Voltar aos produtos
         </Link>
 
         <header className="mb-8">
           <p className="mb-2 text-xs font-bold uppercase tracking-widest text-neon-pink">
-            Inventory Management
+            Gestão de inventário
           </p>
 
           <h1 className="font-gabarito text-3xl font-bold sm:text-4xl">
-            Edit Product
+            Editar produto
           </h1>
 
           <p className="mt-2 text-sm text-neon-gray">
-            Update game information, images and pricing.
+            Atualize os dados, imagens e preços do jogo.
           </p>
         </header>
 
@@ -166,20 +186,36 @@ export default function EditProductForm({
           className="rounded-2xl bg-neon-gradient p-[1.5px]"
         >
           <div className="space-y-7 rounded-2xl bg-zinc-950 p-5 sm:p-8">
+            {inventory.imported && (
+              <section className="space-y-3 rounded-xl border border-amber-500/30 p-4 text-sm">
+                <h2 className="font-bold">Revisão comercial · {inventory.commercialApproved ? "Aprovada" : "Pendente"}</h2>
+                <p>Região Eneba · {inventory.originalRegions.map(pt).join(", ")} · {pt(inventory.commercialStatus)}</p>
+                <ul>{inventory.reviewReasons.map(reason => <li key={reason}>{pt(reason)}</li>)}</ul>
+                <p>Confirme a edição, o DRM e os países no produto e no fornecedor. Guarde a aprovação antes de ativar. Rascunhos sintéticos ficam inativos.</p>
+                <label className="flex items-start gap-2">
+                  <input type="checkbox" checked={approve} onChange={event => setApprove(event.target.checked)} />
+                  Verifiquei a associação, a edição e as restrições de ativação desta chave. Aprovar os dados comerciais.
+                </label>
+              </section>
+            )}
+            {product.publishedOnEneba && product.status === "active" && (
+              <button type="button" className="rounded-xl border border-amber-500 p-3" disabled={saving} onClick={deactivate}>
+                Desativar produto e colocar o stock a zero na fila
+              </button>
+            )}
             {product.publishedOnEneba && (
               <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-300">
-                This product is already published on Eneba. Editing is disabled
-                until synchronization is implemented.
+                Produto publicado na Eneba. Apenas é possível desativá-lo nesta página.
               </p>
             )}
 
             <section className="space-y-4">
               <h2 className="font-gabarito text-xl font-semibold">
-                Game Information
+                Informações do jogo
               </h2>
 
               <div>
-                <label className={labelClass}>Game Name</label>
+                <label className={labelClass}>Nome do jogo</label>
                 <input
                   required
                   className={fieldClass}
@@ -190,7 +226,7 @@ export default function EditProductForm({
 
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label className={labelClass}>Platform</label>
+                  <label className={labelClass}>Plataforma</label>
                   <input
                     required
                     className={fieldClass}
@@ -200,22 +236,22 @@ export default function EditProductForm({
                 </div>
 
                 <div>
-                  <label className={labelClass}>Genre</label>
+                  <label className={labelClass}>Género</label>
                   <select
                     className={fieldClass}
                     value={form.genre}
                     onChange={(e) => update("genre", e.target.value)}
                   >
                     {genres.map((genre) => (
-                      <option key={genre}>{genre}</option>
+                      <option value={genre} key={genre}>{pt(genre)}</option>
                     ))}
                   </select>
                 </div>
 
                 <div>
-                  <label className={labelClass}>Steam AppID</label>
+                  <label className={labelClass}>Steam App ID</label>
                   <p className="mb-2 text-xs text-neon-gray">
-                    Check the game and edition on Steam before choosing artwork or entering a description.
+                    Verifique o jogo e a edição na Steam antes de escolher imagens ou introduzir uma descrição.
                   </p>
                   <input
                     type="number"
@@ -228,7 +264,7 @@ export default function EditProductForm({
               </div>
 
               <div>
-                <label className={labelClass}>Description</label>
+                <label className={labelClass}>Descrição</label>
                 <textarea
                   rows={5}
                   className={fieldClass}
@@ -239,11 +275,11 @@ export default function EditProductForm({
             </section>
 
             <section className="space-y-4 border-t border-white/10 pt-6">
-              <h2 className="font-gabarito text-xl font-semibold">Pricing</h2>
+              <h2 className="font-gabarito text-xl font-semibold">Preços</h2>
 
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label className={labelClass}>Sale Price (€)</label>
+                  <label className={labelClass}>Preço de venda (€)</label>
                   <input
                     required
                     type="number"
@@ -256,7 +292,7 @@ export default function EditProductForm({
                 </div>
 
                 <div>
-                  <label className={labelClass}>Original Price (€)</label>
+                  <label className={labelClass}>Preço original (€)</label>
                   <input
                     type="number"
                     min="0.01"
@@ -270,7 +306,7 @@ export default function EditProductForm({
             </section>
 
             <section className="space-y-4 border-t border-white/10 pt-6">
-              <h2 className="font-gabarito text-xl font-semibold">Images</h2>
+              <h2 className="font-gabarito text-xl font-semibold">Imagens</h2>
 
               <SteamImagePicker
                 steamAppId={form.steamAppId}
@@ -291,7 +327,7 @@ export default function EditProductForm({
               />
 
               <div>
-                <label className={labelClass}>Cover Image URL</label>
+                <label className={labelClass}>URL da capa</label>
                 <input
                   className={fieldClass}
                   value={form.image}
@@ -300,7 +336,7 @@ export default function EditProductForm({
               </div>
 
               <div>
-                <label className={labelClass}>Hero Image URL</label>
+                <label className={labelClass}>URL da imagem de destaque</label>
 
                 <input
                   type="url"
@@ -312,7 +348,7 @@ export default function EditProductForm({
 
               <div>
                 <label className={labelClass}>
-                  Gallery URLs (one per line)
+                  URLs da galeria (um por linha)
                 </label>
                 <textarea
                   rows={5}
@@ -328,7 +364,7 @@ export default function EditProductForm({
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={form.image}
-                    alt="Game cover"
+                    alt="Capa do jogo"
                     className="aspect-[2/3] w-full object-cover"
                   />
                 </div>
@@ -337,7 +373,7 @@ export default function EditProductForm({
 
             <section className="space-y-4 border-t border-white/10 pt-6">
               <h2 className="font-gabarito text-xl font-semibold">
-                Availability
+                Disponibilidade
               </h2>
 
               <RegionFields
@@ -348,14 +384,14 @@ export default function EditProductForm({
               />
 
               <div>
-                <label className={labelClass}>Product Status</label>
+                <label className={labelClass}>Estado do produto</label>
                 <select
                   className={fieldClass}
                   value={form.status}
                   onChange={(e) => update("status", e.target.value)}
                 >
-                  <option value="active">Active</option>
-                  <option value="inactive">Inactive</option>
+                  <option disabled={inventory.imported && (!inventory.commercialApproved || !inventory.canActivate)} value="active">Ativo</option>
+                  <option value="inactive">Inativo</option>
                 </select>
               </div>
             </section>
@@ -383,7 +419,7 @@ export default function EditProductForm({
               disabled={saving || product.publishedOnEneba}
               className="w-full rounded-xl bg-neon-gradient px-5 py-3.5 font-gabarito font-bold text-white transition hover:brightness-110 disabled:opacity-50"
             >
-              {saving ? "Saving Changes..." : "Save Changes"}
+              {saving ? "A guardar alterações…" : "Guardar alterações"}
             </button>
           </div>
         </form>

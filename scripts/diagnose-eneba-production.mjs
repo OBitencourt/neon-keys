@@ -41,6 +41,7 @@ export const queries = Object.freeze({
   schema: `query SellerSchema {
     __schema { queryType { fields { name } } }
     product: __type(name: "S_API_Product") { fields { name } }
+    region: __type(name: "S_ProductRegion") { fields { name } }
     key: __type(name: "S_API_Key") { fields { name } }
     states: __type(name: "S_KeyState") { enumValues { name } }
   }`,
@@ -145,7 +146,7 @@ function summarize(rows) {
   };
 }
 
-export async function inspectSeller(read, report) {
+export async function inspectSeller(read, report, catalogOnly = false) {
   const probe = await read("probe");
   if (!probe?.__typename) throw new Error("GraphQL");
   report.probe = "ok";
@@ -159,6 +160,7 @@ export async function inspectSeller(read, report) {
       "P_apiCallbacks", "P_declaredStockResult"].includes(n)),
     product: fields?.filter((n) => ["name", "slug", "drm", "type", "regions", "isSellable",
       "description", "image", "images", "edition", "platform", "languages"].includes(n)),
+    region: names(schema?.region),
     key: names(schema?.key)?.filter((n) => ["id", "state", "deletable", "format"].includes(n)),
     states: schema?.states?.enumValues?.map((e) => e.name),
   };
@@ -186,6 +188,7 @@ export async function inspectSeller(read, report) {
     cursors.add(after);
   }
   report.stock = summarize(rows);
+  if (catalogOnly) return rows;
 
   const catalog = await read("catalog");
   report.catalog = Array.isArray(catalog?.S_products?.edges);
@@ -213,7 +216,15 @@ async function compareDestination(rows, env) {
     }).toArray();
     const scope = { environment: "production", accountRef: accountRef("production", env.ENEBA_PROD_AUTH_ID) };
     const plan = buildPlan(rows.map((row) => ({ ...row, ...scope })), destination, scope);
+    const groups = new Map();
+    for (const p of plan.filter(p => p.action === "review")) {
+      const group = [p.regions.join("+"), ...[...p.reasons].sort()].join(" / ");
+      groups.set(group, (groups.get(group) ?? 0) + 1);
+    }
     return {
+      reviewGroups: Object.fromEntries([...groups].sort()),
+      reviewDrafts: plan.filter(p => p.reviewDraft).length,
+      reviewBlocked: plan.filter(p => p.action === "review" && !p.canImport).length,
       existingProducts: destination.length,
       actions: counts(plan.map((p) => p.action)),
       reasons: counts(plan.flatMap((p) => p.reasons)),
@@ -228,7 +239,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const report = { oauth: false, complete: false };
   try {
     const mode = process.argv[2];
-    if (process.argv.length !== 3 || !["--check-config", "--probe", "--read-only"].includes(mode)) throw new Error();
+    if (process.argv.length !== 3 || !["--check-config", "--probe", "--read-only", "--catalog-only"].includes(mode)) throw new Error();
     const env = localConfig();
     if (mode !== "--check-config") {
       const read = await authenticate(env, report);
@@ -237,9 +248,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         if (!(await read("probe"))?.__typename) throw new Error("GraphQL");
         report.probe = "ok";
       } else {
-        const rows = await inspectSeller(read, report);
+        const catalogOnly = mode === "--catalog-only";
+        const rows = await inspectSeller(read, report, catalogOnly);
         if (report.complete) report.destination = await compareDestination(rows, env);
-        if (!report.complete || !report.keys?.complete || !report.callbacks?.valid) process.exitCode = 1;
+        if (!report.complete || (!catalogOnly && (!report.keys?.complete || !report.callbacks?.valid))) process.exitCode = 1;
       }
     }
   } catch (error) {

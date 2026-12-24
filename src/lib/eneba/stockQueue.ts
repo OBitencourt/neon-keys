@@ -1,0 +1,117 @@
+import "server-only";
+import { randomUUID } from "node:crypto";
+import { getDb } from "@/src/lib/mongodb";
+import { accountRef } from "./account";
+import { sellerStock } from "./stock";
+import { enebaGraphQL } from "./client";
+
+const UPDATE = `mutation SetStock($input: P_API_UpdateDeclaredStockInput!) {
+  P_updateDeclaredStock(input: $input) { success }
+}`;
+
+export function retryDelay(failures: number) {
+  return Math.min(3600, 15 * 2 ** Math.min(failures, 8)) * 1000;
+}
+
+function allowed() {
+  return process.env.ENEBA_ENV === "sandbox" && process.env.VERCEL_ENV !== "production" &&
+    process.env.ENEBA_ALLOW_SANDBOX_STOCK_SYNC === "true";
+}
+
+async function remoteQuantity(auctionId: string, productId: string) {
+  const { auctions, next } = await sellerStock({ stockId: auctionId });
+  const [auction] = auctions;
+  if (next || auctions.length !== 1 || auction.id !== auctionId || auction.product.id !== productId ||
+      auction.declaredStock == null || auction.blocked || auction.wholesale ||
+      !["ACTIVE", "INACTIVE", "DISABLED"].includes(auction.status)) {
+    throw new Error("Unconfirmed declared listing");
+  }
+  return auction.declaredStock;
+}
+
+// Uma execução trata uma projeção absoluta por anúncio. Nunca usar valores
+// relativos, enviar null ou converter um anúncio convencional nesta fila.
+export async function processStockQueue(limit = 5) {
+  const account = accountRef("sandbox", process.env.ENEBA_AUTH_ID);
+  if (!allowed() || !account) throw new Error("Sandbox stock synchronization disabled");
+  if (!Number.isInteger(limit) || limit < 1 || limit > 25) throw new Error("Invalid batch size");
+  const db = await getDb();
+  if (db.databaseName !== "neonkeys-staging") throw new Error("Staging required");
+  const products = db.collection("products");
+  const scope = {
+    source: "manual", type: "Game", "eneba.environment": "sandbox", "eneba.accountRef": account,
+    "eneba.syncEnabled": true, "eneba.imported": { $ne: true }, "eneba.status": "published",
+    "eneba.auctionId": { $type: "string" }, "eneba.productId": { $type: "string" },
+  };
+  const totals = { scanned: 0, confirmed: 0, failed: 0, superseded: 0 };
+  const durable = { writeConcern: { w: "majority" as const } };
+  const start = new Date();
+  for (let i = 0; i < limit; i++) {
+    const lock = randomUUID();
+    const row = await products.findOneAndUpdate({
+      ...scope,
+      $and: [
+        { $or: [{ "eneba.stockSync.nextAt": null }, { "eneba.stockSync.nextAt": { $lte: start } }] },
+        { $or: [{ "eneba.stockSync.lockUntil": null }, { "eneba.stockSync.lockUntil": { $lte: start } }] },
+      ],
+    }, { $set: {
+      "eneba.stockSync.lock": lock,
+      "eneba.stockSync.lockUntil": new Date(Date.now() + 180_000),
+    } }, { ...durable, sort: { "eneba.stockSync.nextAt": 1, _id: 1 }, returnDocument: "after",
+      projection: { eneba: 1, status: 1 } });
+    if (!row) break;
+    totals.scanned++;
+    const { auctionId, productId, stockSync } = row.eneba;
+    const owner = { _id: row._id, "eneba.stockSync.lock": lock };
+    const guard = { ...scope, ...owner, status: row.status,
+      "eneba.auctionId": auctionId, "eneba.productId": productId,
+      "eneba.stockSync.revision": stockSync.revision ?? null };
+    const fresh = () => products.findOne({ ...guard, "eneba.stockSync.lockUntil": {
+      $gt: new Date(Date.now() + 60_000),
+    } }, { projection: { _id: 1 } });
+    const unlock = { "eneba.stockSync.lock": "", "eneba.stockSync.lockUntil": "" };
+    let confirmed = false;
+    try {
+      const owners = await products.countDocuments({
+        "eneba.accountRef": account, "eneba.environment": "sandbox", "eneba.auctionId": auctionId,
+      });
+      if (owners !== 1) throw new Error("Ambiguous auction");
+      const observed = await remoteQuantity(auctionId, productId);
+      const target = row.status === "active" ? await db.collection("productkeys").countDocuments({
+        productId: row._id, status: "available", deliveredAt: null, reservationItemId: null,
+      }) : 0;
+      if (observed !== target && await fresh() && allowed()) {
+        try {
+          const result = await enebaGraphQL<{ P_updateDeclaredStock: { success: boolean } }>(
+            UPDATE, { input: { statuses: [{ auctionId, declaredStock: target }] } },
+          );
+          if (result.P_updateDeclaredStock?.success !== true) throw new Error("Unconfirmed update");
+        } catch {
+          // A resposta pode ter-se perdido. A leitura abaixo decide o resultado.
+        }
+        confirmed = await remoteQuantity(auctionId, productId) === target;
+      } else {
+        confirmed = observed === target;
+      }
+    } catch {
+      // Falhas remotas deixam trabalho pendente e não alteram o inventário.
+    }
+    const failures = stockSync.failures ?? 0;
+    const nextAt = new Date(Date.now() + (confirmed ? 15 * 60_000 : retryDelay(failures)));
+    const result = await products.updateOne({ ...guard, "eneba.stockSync.lockUntil": { $gt: new Date() } }, {
+      $set: {
+        "eneba.stockSync.pending": !confirmed, "eneba.stockSync.nextAt": nextAt,
+        "eneba.stockSync.failures": confirmed ? 0 : failures + 1,
+        ...(confirmed && { "eneba.stockSync.checkedAt": new Date() }),
+      }, $unset: unlock,
+    }, durable);
+    if (!result.matchedCount) {
+      // Uma revisão posterior ou uma nova concessão prevalece sempre.
+      await products.updateOne(owner, { $set: { "eneba.stockSync.pending": true,
+        "eneba.stockSync.nextAt": new Date() }, $unset: unlock }, durable);
+      totals.superseded++;
+    } else if (confirmed) totals.confirmed++;
+    else totals.failed++;
+  }
+  return totals;
+}

@@ -1,5 +1,6 @@
 "use client";
 
+import { label as pt } from "./labels";
 import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import type { ProductRow } from "@/src/lib/admin/catalog";
@@ -33,17 +34,17 @@ export function useSellerSync() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(attempt ? { checkOnly: true } : options),
         });
-        if (!response.ok) return " Eneba: could not verify. Check again later.";
+        if (!response.ok) return " Eneba · Falha na verificação. Tente novamente mais tarde.";
         const result: SyncResult = await response.json();
         if (result.status === "creating" && attempt < 2) {
           await new Promise((resolve) => setTimeout(resolve, 2000));
           continue;
         }
         if (result.review || result.candidates?.length) setPendingSync({ ...result, id });
-        return ` Eneba: ${result.reason ?? result.status}`;
+        return ` Eneba · ${pt(result.reason ?? result.status)}`;
       }
     } catch {
-      return " Eneba: could not verify. Check again later.";
+      return " Eneba · Falha na verificação. Tente novamente mais tarde.";
     }
   }
 
@@ -51,7 +52,7 @@ export function useSellerSync() {
     if (loading) return;
     setLoading(true);
     setError(false);
-    setMessage("Checking Eneba Sandbox...");
+    setMessage("A verificar a Eneba Sandbox…");
     setMessage(await syncFeedback(id, options));
     router.refresh();
     setLoading(false);
@@ -77,7 +78,7 @@ export function useSellerSync() {
       {pendingSync && (
         <div className="mt-4 space-y-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
           <h3 className="text-sm font-semibold text-amber-400">
-            Eneba Sandbox · {pendingSync.reason}
+            Eneba Sandbox · {pt(pendingSync.reason ?? pendingSync.status)}
           </h3>
           {pendingSync.candidates?.map((candidate) => (
             <button
@@ -93,7 +94,7 @@ export function useSellerSync() {
           {pendingSync.review && (
             <>
               <p className="text-xs leading-relaxed text-neon-gray">
-                {pendingSync.details}. Confirm only after verifying activation in all countries covered by this listing.
+                {pendingSync.details?.replace(" · included ", " · incluídos ").replace(" · excluded ", " · excluídos ").replace(" · Eneba unknown", " · Eneba desconhecido")}. Confirme apenas após verificar a ativação em todos os países abrangidos pelo anúncio.
               </p>
               <button
                 type="button"
@@ -103,7 +104,7 @@ export function useSellerSync() {
                 })}
                 className="w-full rounded-xl border border-neon-pink/40 bg-neon-pink/10 px-4 py-3 text-sm font-semibold text-white transition hover:bg-neon-pink/20 disabled:opacity-50"
               >
-                Confirm Compatibility & Request Disabled Test Auction
+                Confirmar compatibilidade e pedir anúncio de teste desativado
               </button>
             </>
           )}
@@ -146,7 +147,7 @@ export function ProductOperations({ product, mode }: { product: ProductRow; mode
       const result = await response.json();
 
       if (!response.ok) {
-        throw new Error("Could not add keys. Check for invalid or duplicate entries.");
+        throw new Error("Não foi possível adicionar as chaves. Verifique se há entradas inválidas ou duplicadas.");
       }
 
       setRestockKeys("");
@@ -154,13 +155,13 @@ export function ProductOperations({ product, mode }: { product: ProductRow; mode
         ? await syncFeedback(product.id)
         : "";
 
-      setMessage(result.added + " keys added. Activation unchanged." + enebaFeedback);
+      setMessage(result.added + " chaves adicionadas. Estado de ativação preservado." + enebaFeedback);
 
       // Atualizar os produtos do painel
       router.refresh();
     } catch (err) {
       setError(true);
-      setMessage(err instanceof Error ? err.message : "Unexpected error");
+      setMessage(err instanceof Error ? pt(err.message) : "Erro inesperado");
 
       router.refresh();
     } finally {
@@ -171,21 +172,21 @@ export function ProductOperations({ product, mode }: { product: ProductRow; mode
 
   return (
     <div className="rounded-2xl border border-white/10 bg-zinc-950 p-5">
-      <h2 className="font-gabarito text-xl font-bold">{mode === "keys" ? "Add keys" : "Eneba Sandbox"} · {product.name}</h2>
-      <p className="my-3 text-sm text-neon-gray">{product.platform} · {product.region} · {product.stock} available locally</p>
+      <h2 className="font-gabarito text-xl font-bold">{mode === "keys" ? "Adicionar chaves" : "Eneba Sandbox"} · {product.name}</h2>
+      <p className="my-3 text-sm text-neon-gray">{product.platform} · {pt(product.region)} · {product.stock} disponíveis localmente</p>
       {mode === "keys" ? (
         <form onSubmit={handleRestock} className="space-y-3">
-          <label className="block text-sm">New activation keys · {keys.length}/100
+          <label className="block text-sm">Novas chaves de ativação · {keys.length}/100
             <textarea required value={restockKeys} onChange={e => setRestockKeys(e.target.value)}
-              placeholder="One key per line" autoComplete="off" spellCheck={false} rows={4}
+              placeholder="Uma chave por linha" autoComplete="off" spellCheck={false} rows={4}
               className="mt-2 block w-full rounded-xl border border-white/10 bg-black p-3 font-mono" />
           </label>
-          <button disabled={loading || !keys.length || keys.length > 100} className="rounded-xl bg-neon-gradient px-4 py-2 font-semibold disabled:opacity-40">Add to inventory</button>
+          <button disabled={loading || !keys.length || keys.length > 100} className="rounded-xl bg-neon-gradient px-4 py-2 font-semibold disabled:opacity-40">Adicionar ao inventário</button>
         </form>
       ) : product.canSync && (
         <button disabled={loading} onClick={() => handleSyncExistingProduct(product.id)}
           className="rounded-xl bg-neon-gradient px-4 py-2 font-semibold">
-          {product.enebaStatus === "pending" ? "Match & sync in Sandbox" : "Check Sandbox status"}
+          {product.enebaStatus === "pending" ? "Associar e sincronizar na Sandbox" : "Verificar estado na Sandbox"}
         </button>
       )}
       {feedback}

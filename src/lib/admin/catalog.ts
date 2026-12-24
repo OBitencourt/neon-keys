@@ -19,7 +19,8 @@ const problems = { "eneba.status": { $in: ["needs_review", "failed"] } };
 const unverified = { $and: [linked, { $or: [
   { "eneba.environment": null }, { "eneba.accountRef": null },
 ] }] };
-const review = { $or: [unverified, problems, { "eneba.imported": true, status: "inactive" }] };
+const review = { "eneba.imported": true, "eneba.commercialApproved": { $ne: true } };
+const pendingStock = { "eneba.stockSync.pending": true };
 
 export function queryOptions(input: Filters) {
   function field(key: string) {
@@ -41,6 +42,8 @@ export function queryOptions(input: Filters) {
     ...(filter === "images" && { $or: missing.$or.slice(0, 3) }),
     ...(filter === "review" && review),
     ...(filter === "failed" && problems),
+    ...(filter === "unverified" && unverified),
+    ...(filter === "pendingStock" && pendingStock),
   };
   return { page, match, q, status, platform, filter, sort };
 }
@@ -60,9 +63,11 @@ const stock = [
 ];
 
 type RecordRow = {
-  _id: string; name: string; platform: string; salePrice: number; image?: string;
+  _id: string; updatedAt?: Date; regionPreset?: string; excludedCountries?: string[]; name: string; platform: string; salePrice: number; image?: string;
   status: string; region: string; includedCountries?: string[]; available: number; counts: { reserved?: number; delivered?: number };
   eneba?: { imported?: boolean; status?: string; syncEnabled?: boolean; accountRef?: string;
+    reviewReasons?: string[]; commercialApproved?: boolean; regionCodes?: string[];
+    stockSync?: { pending?: boolean; failures?: number };
     issues?: { at: Date; code: string }[];
     environment?: string; productId?: string; auctionId?: string; commercialStatus?: string };
 };
@@ -78,6 +83,17 @@ export function presentProduct(p: RecordRow) {
     stock: p.available, reserved: p.counts.reserved ?? 0, delivered: p.counts.delivered ?? 0,
     environment: connected ? e?.environment ?? "Unverified" : "",
     enebaStatus: connected ? (e?.imported ? "Imported" : e?.status ?? "pending") : "Off",
+    imported: !!e?.imported,
+    canActivate: !e?.imported || (scoped && process.env.ENEBA_ENV === "sandbox" && process.env.VERCEL_ENV !== "production"),
+    commercialApproved: !!e?.commercialApproved,
+    reviewReasons: e?.imported && !e.commercialApproved ?
+      e.reviewReasons?.length ? e.reviewReasons : ["verifyAssociation", "edition", "missingContent"] : [],
+    originalRegions: e?.regionCodes ?? [],
+    regionalRevision: e?.imported && e.reviewReasons?.includes("verifyRegion") && !e.commercialApproved &&
+      p.status === "inactive" && p.regionPreset === "CUSTOM" && !p.includedCountries?.length &&
+      !p.excludedCountries?.length && e.regionCodes?.length === 1 ? p.updatedAt?.toISOString() : undefined,
+    stockPending: !!e?.stockSync?.pending,
+    failures: e?.stockSync?.failures ?? 0,
     commercialStatus: e?.commercialStatus ?? "",
     issues: (e?.issues ?? []).slice(-10).reverse().map(issue => ({
       date: issue.at.toISOString().slice(0, 16).replace("T", " ") + " UTC",
@@ -95,7 +111,7 @@ export function catalogPipeline(input: Filters, eneba = false) {
   const earlyStock = sort === "stock" || filter === "empty";
   return [
     { $match: eneba ? { $and: [match, linked] } : match },
-    { $project: { name: 1, platform: 1, salePrice: 1, region: 1, includedCountries: 1, status: 1, createdAt: 1, eneba: 1, image: 1 } },
+    { $project: { name: 1, platform: 1, salePrice: 1, region: 1, includedCountries: 1, excludedCountries: 1, regionPreset: 1, updatedAt: 1, status: 1, createdAt: 1, eneba: 1, image: 1 } },
     ...(earlyStock ? stock : []),
     ...(filter === "empty" ? [{ $match: { available: 0 } }] : []),
     { $facet: {
@@ -133,7 +149,8 @@ export async function overview() {
         all: [{ $count: "n" }],
         active: [{ $match: { status: "active" } }, { $count: "n" }],
         empty: [{ $match: { available: 0 } }, { $count: "n" }],
-        review: [{ $match: review }, { $count: "n" }],
+        stockPending: [{ $match: pendingStock }, { $count: "n" }],
+        review: [{ $match: { $or: [review, unverified] } }, { $count: "n" }],
         issues: [{ $match: problems }, { $count: "n" }],
       } },
     ]).next(),
@@ -147,7 +164,7 @@ export async function overview() {
   ]);
   const count = (key: string): number => totals?.[key]?.[0]?.n ?? 0;
   return { products: count("all"), active: count("active"), empty: count("empty"),
-    review: count("review"), issues: count("issues"), available, reserved, delivered, pending, deliveries,
+    stockPending: count("stockPending"), review: count("review"), issues: count("issues"), available, reserved, delivered, pending, deliveries,
     recent: recent.map(o => ({ id: String(o._id).slice(-8), date: o.createdAt.toISOString(),
       payment: String(o.paymentStatus), delivery: String(o.fulfillmentStatus), total: Number(o.total) })) };
 }

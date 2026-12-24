@@ -22,6 +22,7 @@ const inventoryReservationSchema = new Schema(
     },
 
     // Impede a expiração local enquanto o pagamento puder ser confirmado.
+    enebaGroup: String,
     paymentOrderId: { type: Schema.Types.ObjectId, ref: "Order" },
 
     quantity: {

@@ -3,6 +3,8 @@ import "server-only";
 import { Types, type ClientSession } from "mongoose";
 import { connectDB } from "@/src/lib/mongodb";
 
+import { inventoryTransaction } from "./reservations";
+import { markStockChanged } from "./stockChange";
 import { ProductModel } from "@/src/models/product";
 import { ProductKeyModel } from "@/src/models/productKey";
 
@@ -20,6 +22,7 @@ export async function insertProductKeys(productId: string, keys: string[], sessi
     status: "available",
   }));
   await ProductKeyModel.insertMany(documents, { session, ordered: true });
+  await markStockChanged(productId, session);
 }
 
 interface AddKeyInput {
@@ -43,23 +46,17 @@ export async function addKey({
     throw new Error("Key cannot be empty");
   }
 
-  const product = await ProductModel.exists({
-    _id: productId,
-    source: "manual",
-  });
-
-  if (!product) {
-    throw new Error("Manual product not found");
-  }
-
-  const fingerprint = getKeyFingerprint(normalizedKey);
-
+  await ProductKeyModel.init();
   try {
-    const created = await ProductKeyModel.create({
-      productId,
-      encryptedKey: encryptKey(normalizedKey),
-      fingerprint,
-      status: "available",
+    const created = await inventoryTransaction(async session => {
+      const product = await ProductModel.exists({ _id: productId, source: "manual" }).session(session);
+      if (!product) throw new Error("Manual product not found");
+      const [row] = await ProductKeyModel.create([{
+        productId, encryptedKey: encryptKey(normalizedKey),
+        fingerprint: getKeyFingerprint(normalizedKey), status: "available",
+      }], { session });
+      await markStockChanged(productId, session);
+      return row;
     });
 
     return {

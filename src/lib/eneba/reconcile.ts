@@ -5,6 +5,7 @@ import { auctionAction, sellerStock } from "./stock";
 
 export type AuctionReference = {
   productId: string;
+  status?: string;
   auctionId?: string | null;
   actionId?: string | null;
   submittedStock?: number;
@@ -43,7 +44,7 @@ export async function inspectAuction(ref: AuctionReference, game: LocalGame) {
       getRegionMatch(game, auction.product.regions?.map((r) => r.code) ?? []) === "mismatch" ||
       auction.price.currency !== "EUR" || auction.price.amount / 100 !== game.salePrice ||
       auction.declaredStock === null ||
-      (ref.submittedStock != null && auction.declaredStock !== ref.submittedStock) ||
+      (ref.status !== "published" && ref.submittedStock != null && auction.declaredStock !== ref.submittedStock) ||
       auction.enabled || auction.wholesale === true || auction.blocked === true ||
       !["INACTIVE", "DISABLED"].includes(auction.status)) {
     return { status: "needs_review", reason: "Check auction identity, price, stock and selling status." };

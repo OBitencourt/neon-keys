@@ -1,5 +1,6 @@
 "use client";
 
+import { label as pt } from "./labels";
 import { useState } from "react";
 
 type ImageOption = {
@@ -43,7 +44,7 @@ export default function SteamImagePicker({
 
   async function fetchImages() {
     if (!/^[1-9]\d*$/.test(steamAppId.trim())) {
-      setError("Enter a valid Steam AppID.");
+      setError("Introduza um Steam App ID válido.");
       return;
     }
 
@@ -62,7 +63,7 @@ export default function SteamImagePicker({
 
       if (!contentType?.includes("application/json")) {
         throw new Error(
-          `Unexpected server response (HTTP ${response.status})`,
+          `Resposta inesperada do servidor (HTTP ${response.status})`,
         );
       }
 
@@ -71,14 +72,14 @@ export default function SteamImagePicker({
 
       if (!response.ok) {
         throw new Error(
-          result.error ?? "Could not retrieve Steam images",
+          "Não foi possível obter as imagens da Steam",
         );
       }
 
       setData(result);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Unexpected error",
+        err instanceof Error ? pt(err.message) : "Erro inesperado",
       );
     } finally {
       setLoading(false);
@@ -115,11 +116,11 @@ export default function SteamImagePicker({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="font-gabarito text-base font-semibold text-white">
-            Steam Image Library
+            Biblioteca de imagens da Steam
           </h3>
 
           <p className="mt-1 text-xs text-neon-gray">
-            Find game artwork using the Steam AppID.
+            Pesquise imagens através do Steam App ID.
           </p>
         </div>
 
@@ -129,7 +130,7 @@ export default function SteamImagePicker({
           onClick={fetchImages}
           className="rounded-xl bg-neon-gradient px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
         >
-          {loading ? "Fetching..." : "Fetch Steam Images"}
+          {loading ? "A obter…" : "Obter imagens da Steam"}
         </button>
       </div>
 
@@ -141,15 +142,15 @@ export default function SteamImagePicker({
 
       {data && data.appId === Number(steamAppId) && (
         <div className="space-y-6">
-          <p className="text-sm text-amber-300">{data.name || "Unverified title"} · Check edition and usage rights before selecting artwork.</p>
+          <p className="text-sm text-amber-300">{data.name || "Título por verificar"} · Verifique a edição e os direitos de utilização antes de selecionar imagens.</p>
           <div className="border-t border-white/10 pt-5">
             <h4 className="mb-3 text-sm font-semibold text-white">
-              Cover Image
+              Imagem de capa
             </h4>
 
             {data.covers.length === 0 ? (
               <p className="text-sm text-neon-gray">
-                No cover images found.
+                Nenhuma capa encontrada.
               </p>
             ) : (
               <div className="flex flex-wrap gap-4">
@@ -161,7 +162,7 @@ export default function SteamImagePicker({
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       src={cover.url}
-                      alt={cover.label}
+                      alt={pt(cover.label)}
                       className="aspect-[2/3] w-full rounded-lg object-cover"
                     />
 
@@ -171,8 +172,8 @@ export default function SteamImagePicker({
                       className={buttonClass}
                     >
                       {image === cover.url
-                        ? "Selected"
-                        : `Use ${cover.label}`}
+                        ? "Selecionada"
+                        : `Utilizar ${pt(cover.label)}`}
                     </button>
                   </div>
                 ))}
@@ -182,12 +183,12 @@ export default function SteamImagePicker({
 
           <div className="border-t border-white/10 pt-5">
             <h4 className="mb-3 text-sm font-semibold text-white">
-              Hero Image
+              Imagem de destaque
             </h4>
 
             {data.heroes.length === 0 ? (
               <p className="text-sm text-neon-gray">
-                No hero images found.
+                Nenhuma imagem de destaque encontrada.
               </p>
             ) : (
               <div className="grid gap-4 sm:grid-cols-2">
@@ -199,7 +200,7 @@ export default function SteamImagePicker({
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       src={hero.url}
-                      alt={hero.label}
+                      alt={pt(hero.label)}
                       className="aspect-video w-full rounded-lg bg-zinc-900 object-cover"
                     />
 
@@ -209,8 +210,8 @@ export default function SteamImagePicker({
                       className={buttonClass}
                     >
                       {heroImage === hero.url
-                        ? "Selected"
-                        : `Use ${hero.label}`}
+                        ? "Selecionada"
+                        : `Utilizar ${pt(hero.label)}`}
                     </button>
                   </div>
                 ))}
@@ -221,18 +222,17 @@ export default function SteamImagePicker({
           <div className="border-t border-white/10 pt-5">
             <div className="mb-3 flex items-center justify-between">
               <h4 className="text-sm font-semibold text-white">
-                Screenshots
+                Capturas de ecrã
               </h4>
 
               <span className="text-xs text-neon-gray">
-                {gallery.length}/8 selected
+                {gallery.length}/8 selecionadas
               </span>
             </div>
 
             {data.screenshots.length === 0 ? (
               <p className="text-sm text-neon-gray">
-                No screenshots found. You can still add
-                gallery URLs manually.
+                Nenhuma captura encontrada. Pode adicionar os URLs da galeria manualmente.
               </p>
             ) : (
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
@@ -254,14 +254,14 @@ export default function SteamImagePicker({
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       src={url}
-                      alt="Game screenshot"
+                      alt="Captura do jogo"
                       className="aspect-video w-full object-cover"
                     />
 
                     <span className="block bg-zinc-900 px-2 py-2 text-xs text-white">
                       {gallery.includes(url)
-                        ? "Selected"
-                        : "Add to gallery"}
+                        ? "Selecionada"
+                        : "Adicionar à galeria"}
                     </span>
                   </button>
                 ))}

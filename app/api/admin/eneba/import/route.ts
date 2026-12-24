@@ -17,7 +17,7 @@ function view(plan: ImportRow[]) {
     id: p.auctionId, name: p.name, platform: p.platform ?? p.drm, drm: p.drm,
     region: p.regions.join(", "), type: p.type, status: p.commercialStatus,
     referencePrice: p.referencePrice, localPrice: p.localPrice,
-    action: p.action, linked: p.linked, reasons: p.reasons, missing: p.missing,
+    action: p.action, canImport: p.canImport, reviewDraft: p.reviewDraft, linked: p.linked, reasons: p.reasons, missing: p.missing,
   }));
   const revision = createHash("sha256").update(JSON.stringify(rows)).digest("hex");
   return { rows, revision, canPersist: demoWritesAllowed() };
@@ -45,8 +45,7 @@ export async function POST(request: Request) {
     if (action === "preview") return Response.json(initial, { headers });
     if (revision !== initial.revision) return new Response(null, { status: 409 });
     if (!ids?.length || new Set(ids).size !== ids.length ||
-        ids.some((id) => !initial.rows.some((p) => p.id === id &&
-          ["createDraft", "updateMetadata"].includes(p.action)))) {
+        ids.some((id) => !initial.rows.some((p) => p.id === id && p.canImport))) {
       return new Response(null, { status: 400 });
     }
     const { completed, failed } = await importCatalog(demoListings, demoScope, store, ids, false);

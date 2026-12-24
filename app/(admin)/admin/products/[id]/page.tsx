@@ -50,7 +50,7 @@ export default async function EditProductPage({ params }: PageProps) {
         genre: product.genre,
         regionPreset: REGION_KEYS.includes(product.regionPreset as RegionKey)
           ? (product.regionPreset as RegionKey)
-          : "GLOBAL",
+          : product.eneba?.imported ? "CUSTOM" : "GLOBAL",
         includedCountries: product.includedCountries ?? [],
         salePrice: product.salePrice,
         originalPrice: product.originalPrice ?? null,

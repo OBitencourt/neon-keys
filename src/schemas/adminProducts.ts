@@ -97,11 +97,12 @@ export const createProductSchema = productBase
 
 export const updateProductSchema = productBase
   .omit({ keys: true })
-  .extend({ status: z.enum(["active", "inactive"]) })
+  .extend({ status: z.enum(["active", "inactive"]), approveCommercial: z.boolean().optional() })
   .superRefine(checkRegion);
 
 export const addKeysSchema = productBase
   .pick({ keys: true })
   .refine((data) => data.keys.length > 0, "Adicione pelo menos uma chave");
 
+export type UpdateProductInput = z.infer<typeof updateProductSchema>;
 export type CreateProductInput = z.infer<typeof createProductSchema>;

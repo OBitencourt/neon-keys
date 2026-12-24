@@ -217,7 +217,101 @@ test("seleção e simulação revalidam a pré-visualização sem expor a conta"
 test("painel inicia em dry-run sem botões de escrita", () => {
   const component = load("../src/components/admin/catalogImport.tsx").default;
   const html = renderToStaticMarkup(createElement(component));
-  assert.match(html, /Preview catalog/);
-  assert.match(html, /Dry run/);
-  assert.doesNotMatch(html, /Save test drafts/);
+  assert.match(html, /Pré-visualizar catálogo/);
+  assert.match(html, /Simulação/);
+  assert.doesNotMatch(html, /Guardar rascunhos de teste/);
+});
+
+test("piloto com jogo elegível e rascunho LATAM não ativa nem sincroniza e admite reenvio", async () => {
+  const store = memory();
+  const ids = ["demo-orbit", "demo-relay", "demo-drift"];
+  const plan = buildPlan(rows, [], scope);
+  assert.equal(plan.filter(p => p.canImport).length, 9);
+  assert.equal(plan.filter(p => p.reviewDraft).length, 5);
+  const review = plan.find(p => p.auctionId === "demo-relay");
+  assert.equal(review.reviewDraft, true);
+  assert.equal((await importCatalog(rows, scope, store, ids, false)).completed, 3);
+  assert.equal((await importCatalog(rows, scope, store, ids, false)).completed, 0);
+  const draft = store.documents.find(p => p.eneba.auctionId === "demo-relay");
+  assert.equal(draft.status, "inactive");
+  assert.equal(draft.eneba.commercialApproved, false);
+  assert.equal(draft.eneba.syncEnabled, false);
+  assert.equal(draft.regionPreset, "CUSTOM");
+  assert.ok(draft.eneba.reviewReasons.includes("verifyRegion"));
+  await new ProductModel(draft).validate();
+});
+
+test("lote em revisão recusa bloqueios comerciais, tipo errado e conflitos de identidade", async () => {
+  const store = memory();
+  await assert.rejects(importCatalog(rows, scope, store, ["demo-circuit"], false));
+  const game = rows.find(row => row.id === "demo-relay");
+  for (const change of [{ isSellable: false }, { type: { value: "DLC" } }, { drm: null }]) {
+    const item = { ...game, product: { ...game.product, ...change } };
+    assert.equal(buildPlan([item], [], scope)[0].canImport, false);
+  }
+  assert.equal(buildPlan([game], [{ name: game.product.name, platform: "Windows Store" }], scope)[0].canImport, false);
+  assert.equal(buildPlan([game, game], [], scope)[0].canImport, false);
+  assert.equal(store.documents.length, 0);
+});
+
+test("aliases de país e revisão territorial explícita preservam exclusões específicas", () => {
+  const { commercialIssues, unchangedIdentity } = load("../src/lib/eneba/commercialReview.ts");
+  assert.equal(regionFor(["Worldwide"]).regionPreset, "GLOBAL");
+  assert.deepEqual(regionFor(["BR"]), regionFor(["Brazil"]));
+  assert.equal(regionFor(["Latin America"]), null);
+  const mapping = draftFor(buildPlan(rows, [], scope).find(p => p.auctionId === "demo-relay")).eneba;
+  const game = { name: "Synthetic", regionPreset: "LATAM", excludedCountries: ["AR"],
+    platform: "Windows Store", image: "cover", description: "local", salePrice: 1 };
+  assert.deepEqual(commercialIssues(mapping, game), []);
+  assert.ok(commercialIssues(mapping, { ...game, regionPreset: "GLOBAL" }).includes("verifyRegion"));
+  assert.ok(commercialIssues(mapping, { ...game, platform: "Steam" }).includes("verifyDrm"));
+  assert.ok(!unchangedIdentity(game, { ...game, excludedCountries: [] }));
+});
+
+test("pré-visualização inclui rascunhos regionais mas exclui bloqueados na confirmação", async () => {
+  const send = adminRoute(true);
+  const preview = await (await send({})).json();
+  assert.ok(preview.rows.find(p => p.id === "demo-relay").canImport);
+  assert.equal(preview.rows.find(p => p.id === "demo-circuit").canImport, false);
+  const input = { action: "simulate", revision: preview.revision, ids: ["demo-relay", "demo-orbit"] };
+  assert.equal((await send({ ...input, ids: ["demo-circuit"] })).status, 400);
+  const response = await (await send(input)).json();
+  assert.equal(response.completed, 2);
+  assert.equal(response.persisted, false);
+});
+
+test("editor recusa ativação sem aprovação, com região global indevida ou com conta sintética", async () => {
+  const draft = draftFor(buildPlan(rows, [], scope).find(p => p.auctionId === "demo-relay"));
+  const id = "a".repeat(24);
+  const local = { ...draft, _id: id, regionPreset: "CUSTOM", includedCountries: ["BR"], excludedCountries: [] };
+  const editor = createJiti(import.meta.url, {
+    tsconfigPaths: true, tryNative: false, moduleCache: false, fsCache: false, virtualModules: {
+      "server-only": {}, "@/src/lib/admin/acess": { getAdminAccess: () => ({ isAdmin: true }) },
+      "@/src/lib/mongodb": { connectDB() {} },
+      "@/src/lib/inventory/reservations": { inventoryTransaction: task => task({}) },
+      "@/src/lib/inventory/stockChange": { markStockChanged: () => assert.fail() },
+      "@/src/models/productKey": { ProductKeyModel: { countDocuments: () => 1 } },
+      "@/src/models/product": { ProductModel: {
+        findOne: () => local,
+        updateOne(filter, change) {
+          assert.equal(change.$set.status, "inactive");
+          local.eneba.commercialApproved = change.$set["eneba.commercialApproved"];
+          return { matchedCount: 1 };
+        },
+      } },
+    },
+  })("../app/api/admin/products/[id]/route.ts");
+  function save(changes) {
+    return editor.PATCH(new Request("https://test.invalid/api/admin/products/" + id, {
+      method: "PATCH", headers: { origin: "https://test.invalid", "content-type": "application/json" },
+      body: JSON.stringify({ ...local, description: "Test", genre: "Other", salePrice: 1,
+        originalPrice: null, image: "https://example.invalid/test", gallery: [], heroImage: "",
+        steamAppId: null, ...changes }),
+    }), { params: { id } });
+  }
+  assert.equal((await save({ status: "active", approveCommercial: true })).status, 409);
+  assert.equal((await save({ regionPreset: "GLOBAL", approveCommercial: true })).status, 409);
+  assert.equal((await save({ approveCommercial: true })).status, 200);
+  assert.equal(local.eneba.commercialApproved, true);
+  assert.equal((await save({ status: "active" })).status, 409);
 });

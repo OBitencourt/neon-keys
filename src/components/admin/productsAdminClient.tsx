@@ -1,5 +1,6 @@
 "use client";
 
+import { label as pt } from "./labels";
 import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import RegionFields, { emptyRegion, type RegionValue } from "./regionFields";
@@ -103,7 +104,7 @@ export default function ProductsAdminClient() {
         );
 
         if (!response.ok) {
-          throw new Error("Failed to search Eneba catalog");
+          throw new Error("Não foi possível pesquisar o catálogo da Eneba");
         }
 
         const data = await response.json();
@@ -114,7 +115,7 @@ export default function ProductsAdminClient() {
       } catch (error) {
         if (!controller.signal.aborted) {
           setEnebaError(
-            error instanceof Error ? error.message : "Search failed",
+            error instanceof Error ? pt(error.message) : "Falha na pesquisa",
           );
           setEnebaProducts([]);
         }
@@ -179,7 +180,7 @@ export default function ProductsAdminClient() {
       const result = await response.json();
 
       if (!response.ok) {
-        throw new Error(result.error ?? "Could not create product");
+        throw new Error((result.error && pt(result.error)) ?? "Não foi possível criar o produto");
       }
 
       setForm(emptyForm);
@@ -188,7 +189,7 @@ export default function ProductsAdminClient() {
       setEnebaError("");
       setRegion(emptyRegion);
       setEnebaLoading(false);
-      const saved = `Product created. ${result.keysSaved} keys added.`;
+      const saved = `Produto criado. ${result.keysSaved} chaves adicionadas.`;
       setMessage(saved);
       if (result.eneba?.syncEnabled) {
         setMessage(saved + await syncFeedback(result.id));
@@ -197,7 +198,7 @@ export default function ProductsAdminClient() {
     } catch (err) {
       setError(true);
 
-      setMessage(err instanceof Error ? err.message : "Unexpected error");
+      setMessage(err instanceof Error ? pt(err.message) : "Erro inesperado");
 
       router.refresh();
     } finally {
@@ -207,22 +208,22 @@ export default function ProductsAdminClient() {
 
   return (
     <section>
-      <h1 className="mb-6 font-gabarito text-3xl font-bold">New product</h1>
+      <h1 className="mb-6 font-gabarito text-3xl font-bold">Novo produto</h1>
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_250px]">
         <div className="min-w-0 rounded-2xl border border-white/10 bg-zinc-950 p-5 sm:p-7">
           <form onSubmit={handleCreate} className="space-y-6">
             <div>
               <h2 className="font-gabarito text-xl font-semibold text-white">
-                Game Information
+                Informações do jogo
               </h2>
 
               <p className="mt-1 text-xs text-neon-gray">
-                General information about your game.
+                Informações gerais sobre o jogo.
               </p>
             </div>
 
             <div>
-              <label className={labelClass}>Game Name *</label>
+              <label className={labelClass}>Nome do jogo *</label>
 
               <input
                 required
@@ -235,7 +236,7 @@ export default function ProductsAdminClient() {
 
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
-                <label className={labelClass}>Platform *</label>
+                <label className={labelClass}>Plataforma *</label>
 
                 <input
                   required
@@ -247,7 +248,7 @@ export default function ProductsAdminClient() {
               </div>
 
               <div>
-                <label className={labelClass}>Genre *</label>
+                <label className={labelClass}>Género *</label>
 
                 <select
                   className={inputClass}
@@ -256,14 +257,14 @@ export default function ProductsAdminClient() {
                 >
                   {genres.map((genre) => (
                     <option key={genre} value={genre}>
-                      {genre}
+                      {pt(genre)}
                     </option>
                   ))}
                 </select>
               </div>
 
               <div>
-                <label className={labelClass}>Steam AppID</label>
+                <label className={labelClass}>Steam App ID</label>
 
                 <input
                   type="number"
@@ -279,12 +280,12 @@ export default function ProductsAdminClient() {
             </div>
 
             <div>
-              <label className={labelClass}>Description</label>
+              <label className={labelClass}>Descrição</label>
 
               <textarea
                 rows={4}
                 className={inputClass}
-                placeholder="Describe the game..."
+                placeholder="Descreva o jogo…"
                 value={form.description}
                 onChange={(e) =>
                   updateForm("description", e.target.value)
@@ -295,12 +296,12 @@ export default function ProductsAdminClient() {
             {/* Pricing */}
             <div className="border-t border-white/10 pt-6">
               <h2 className="mb-5 font-gabarito text-xl font-semibold">
-                Pricing
+                Preços
               </h2>
 
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label className={labelClass}>Sale Price (€) *</label>
+                  <label className={labelClass}>Preço de venda (€) *</label>
 
                   <input
                     required
@@ -317,7 +318,7 @@ export default function ProductsAdminClient() {
                 </div>
 
                 <div>
-                  <label className={labelClass}>Original Price (€)</label>
+                  <label className={labelClass}>Preço original (€)</label>
 
                   <input
                     type="number"
@@ -337,7 +338,7 @@ export default function ProductsAdminClient() {
             {/* Images */}
             <div className="border-t border-white/10 pt-6">
               <h2 className="mb-5 font-gabarito text-xl font-semibold">
-                Game Images
+                Imagens do jogo
               </h2>
 
               <SteamImagePicker
@@ -357,7 +358,7 @@ export default function ProductsAdminClient() {
 
               <div className="space-y-4">
                 <div>
-                  <label className={labelClass}>Cover Image URL</label>
+                  <label className={labelClass}>URL da capa</label>
 
                   <input
                     type="url"
@@ -369,7 +370,7 @@ export default function ProductsAdminClient() {
                 </div>
 
                 <div>
-                  <label className={labelClass}>Hero Image URL</label>
+                  <label className={labelClass}>URL da imagem de destaque</label>
 
                   <input
                     type="url"
@@ -382,13 +383,12 @@ export default function ProductsAdminClient() {
                   />
 
                   <p className="mt-2 text-xs text-neon-gray">
-                    High-resolution horizontal artwork for the homepage
-                    carousel.
+                    Imagem horizontal de alta resolução para o carrossel da página inicial.
                   </p>
                 </div>
 
                 <div>
-                  <label className={labelClass}>Gallery URLs</label>
+                  <label className={labelClass}>URLs da galeria</label>
 
                   <textarea
                     rows={4}
@@ -403,7 +403,7 @@ export default function ProductsAdminClient() {
                   />
 
                   <p className="mt-2 text-xs text-neon-gray">
-                    One image URL per line. Maximum 8 images.
+                    Um URL de imagem por linha. Máximo de 8 imagens.
                   </p>
                 </div>
               </div>
@@ -412,7 +412,7 @@ export default function ProductsAdminClient() {
             {/* Region restrictions */}
             <div className="border-t border-white/10 pt-6">
               <h2 className="mb-5 font-gabarito text-xl font-semibold">
-                Region Restrictions
+                Restrições regionais
               </h2>
 
               <RegionFields
@@ -429,7 +429,7 @@ export default function ProductsAdminClient() {
             {/* Eneba Integration */}
             <div className="border-t border-white/10 pt-6">
               <h2 className="mb-4 font-gabarito text-xl font-semibold">
-                Eneba Integration
+                Integração Eneba
               </h2>
 
               <label className="flex items-center gap-3">
@@ -446,23 +446,23 @@ export default function ProductsAdminClient() {
                 />
 
                 <span className="text-sm text-neon-white">
-                  Prepare a disabled listing in Eneba Sandbox
+                  Preparar um anúncio desativado na Eneba Sandbox
                 </span>
               </label>
 
               <p className="mt-2 text-xs text-neon-gray">
-                Creation requires Sandbox authorization. You can save without a match.
+                A criação requer autorização na Sandbox. Pode guardar sem correspondência.
               </p>
 
               {enebaEnabled && (
                 <div className="mt-5 space-y-3 rounded-xl border border-white/10 bg-black p-4">
                   <h3 className="text-sm font-semibold text-white">
-                    Eneba Catalog Matching
+                    Correspondência no catálogo da Eneba
                   </h3>
 
                   {enebaLoading && (
                     <p className="text-xs text-neon-gray">
-                      Searching Eneba catalog...
+                      A pesquisar no catálogo da Eneba…
                     </p>
                   )}
 
@@ -474,7 +474,7 @@ export default function ProductsAdminClient() {
                     !enebaError &&
                     enebaProducts.length === 0 && (
                       <p className="text-xs text-neon-gray">
-                        No matching products found.
+                        Nenhum produto encontrado.
                       </p>
                     )}
 
@@ -533,10 +533,10 @@ export default function ProductsAdminClient() {
                           </p>
 
                           <p className="mt-1 text-xs text-neon-gray">
-                            DRM: {product.drm?.slug ?? "Unknown"}
+                            DRM: {product.drm?.slug ?? "Desconhecido"}
                             {" · "}
-                            Region: {productRegions.join(", ") || "Unknown"}
-                            {!product.isSellable && " · Unavailable for sale"}
+                            Região {productRegions.join(", ") || "Desconhecido"}
+                            {!product.isSellable && " · Indisponível para venda"}
                           </p>
 
                           <div className="mt-3 space-y-1 text-xs">
@@ -547,8 +547,8 @@ export default function ProductsAdminClient() {
                                   : "text-red-400"
                               }
                             >
-                              Platform:{" "}
-                              {platformMatches ? "Match" : "Mismatch"}
+                              Plataforma{" "}
+                              {platformMatches ? "Compatível" : "Incompatível"}
                             </p>
 
                             <p
@@ -558,10 +558,10 @@ export default function ProductsAdminClient() {
                                   : "text-red-400"
                               }
                             >
-                              Product type:{" "}
+                              Tipo de produto{" "}
                               {productTypeMatches
-                                ? "Match"
-                                : `Mismatch (${product.type?.value ?? "Unknown"})`}
+                                ? "Compatível"
+                                : `Incompatível (${pt(product.type?.value ?? "Desconhecido")})`}
                             </p>
 
                             <p
@@ -573,19 +573,17 @@ export default function ProductsAdminClient() {
                                     : "text-red-400"
                               }
                             >
-                              Region:{" "}
+                              Região{" "}
                               {regionStatus === "match"
-                                ? "Match"
+                                ? "Compatível"
                                 : regionStatus === "review"
-                                  ? "Requires review"
-                                  : "Mismatch"}
+                                  ? "Requer revisão"
+                                  : "Incompatível"}
                             </p>
 
                             {regionStatus === "review" && (
                               <p className="text-amber-400">
-                                The regional names are related, but their
-                                activation-country restrictions must be
-                                verified before publishing.
+                                Os nomes das regiões são semelhantes. Verifique as restrições de ativação por país antes de publicar.
                               </p>
                             )}
                           </div>
@@ -601,11 +599,11 @@ export default function ProductsAdminClient() {
             <div className="border-t border-white/10 pt-6">
               <div className="mb-5 flex items-center justify-between gap-2">
                 <h2 className="font-gabarito text-xl font-semibold">
-                  Activation Keys
+                  Chaves de ativação
                 </h2>
 
                 <span className="rounded-lg bg-neon-green/10 px-3 py-1 text-xs font-semibold text-neon-green">
-                  {newKeysCount} keys
+                  {newKeysCount} chaves
                 </span>
               </div>
 
@@ -618,9 +616,7 @@ export default function ProductsAdminClient() {
               />
 
               <p className="mt-2 text-xs leading-relaxed text-neon-gray">
-                Enter one activation key per line. Keys are encrypted
-                before being stored. Without keys, the product will remain
-                inactive.
+                Introduza uma chave de ativação por linha. As chaves são encriptadas antes de serem guardadas. Sem chaves, o produto ficará inativo.
               </p>
             </div>
 
@@ -629,7 +625,7 @@ export default function ProductsAdminClient() {
               disabled={loading}
               className="w-full rounded-xl bg-neon-gradient px-5 py-3.5 font-gabarito font-bold text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {loading ? "Saving..." : "Create Product"}
+              {loading ? "A guardar…" : "Criar produto"}
             </button>
           </form>
           {feedback}
@@ -638,7 +634,7 @@ export default function ProductsAdminClient() {
           <div className="rounded-2xl bg-neon-gradient p-px">
             <div className="rounded-2xl bg-zinc-950 p-4">
               <h3 className="mb-4 font-gabarito text-lg font-semibold">
-                Live Preview
+                Pré-visualização
               </h3>
 
               <div className="mx-auto max-w-[180px]">
@@ -649,22 +645,22 @@ export default function ProductsAdminClient() {
                     <img
                       key={form.image}
                       src={form.image}
-                      alt="Game cover preview"
+                      alt="Pré-visualização da capa"
                       className="h-full w-full object-cover"
                     />
                   ) : (
                     <div className="flex h-full items-center justify-center p-4 text-center text-xs text-neon-gray">
-                      Cover Preview
+                      Pré-visualização da capa
                     </div>
                   )}
                 </div>
 
                 <h4 className="mt-3 line-clamp-2 text-sm font-semibold text-white">
-                  {form.name || "Game title"}
+                  {form.name || "Título do jogo"}
                 </h4>
 
                 <p className="mt-1 text-xs text-neon-gray">
-                  {form.platform} • {regionLabel(region)}
+                  {form.platform} • {pt(regionLabel(region))}
                 </p>
 
                 <p className="mt-2 font-gabarito text-xl font-bold text-neon-green">

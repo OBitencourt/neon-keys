@@ -1,5 +1,36 @@
 # Eneba Production — diagnóstico de leitura e proposta de migração
 
+## Etapa 5.3 · Duas simulações do catálogo em 22/12/2026
+
+O comando local autorizado `node --dns-result-order=ipv4first scripts/diagnose-eneba-production.mjs --catalog-only` usa OAuth, um teste de conectividade, introspeção e S_stock paginado. Lê apenas uma projeção de produtos na staging. Não consulta unidades, encomendas nem callbacks. Não reutilizar esta autorização para novas leituras. Os resultados agrupados excluem identificadores e títulos comerciais.
+
+As duas execuções devolveram HTTP 200 para OAuth e GraphQL, 348 anúncios para 348 produtos, 337 GAME, 11 tipos incompatíveis, 379 onHand, 23 onHold, 3 742 unitsSold e nenhuma declaração. Dois produtos no destino e zero associações verificadas. Os contadores variaram face à Etapa 5.2. Não extrapolar agora as 338 unidades candidatas medidas nessa data.
+
+| Combinação exclusiva no conjunto em revisão | Produtos |
+| --- | ---: |
+| LATAM, verificar região | 179 |
+| LATAM, verificar região, unidades retidas | 14 |
+| LATAM, verificar região, anúncio e visibilidade | 12 |
+| Europe, verificar região | 1 |
+| ROW, verificar região | 2 |
+| Global, anúncio e visibilidade | 11 |
+| Estados Unidos, anúncio e visibilidade | 1 |
+| Total | 220 |
+
+Há 208 revisões regionais, incluindo 12 que também exigem verificar o anúncio. Os 24 casos de estado e visibilidade têm ambos os códigos. A retenção é informativa. Das 216 marcas regionais no catálogo inteiro, oito pertencem a tipos incompatíveis. Não somar motivos independentes.
+
+Antes e depois, 117 candidatos diretos, 220 em revisão e 11 incompatíveis. As equivalências nominais confirmadas não mudam as classificações observadas. Agora 219 dos 220 admitem rascunho inativo e um fica bloqueado. Em conjunto com os elegíveis são 336 candidatos a metadados. O painel continua estritamente sintético.
+
+### Como confirmar uma região
+
+O tipo [S_ProductRegion](https://api.eneba.com/documentation/api-reference/types/s-product-region/) e a introspeção desta conta apenas fornecem nome e código. O [guia de ativação](https://www.eneba.com/hi/support/article/product-key-activation-country) descreve LATAM como América Latina e alerta para exceções mesmo em GLOBAL. Os 20 países de LATAM em `src/config/regions.ts` são um preset local. O nome não comprova a lista, cobertura nem exclusões.
+
+Por edição e DRM, consultar as restrições de ativação e o aviso do produto, confirmar com o fornecedor do lote e pedir à Eneba uma lista ISO oficial quando incompleta. Não extrapolar da localização de uma única consulta. Preservar todas as exceções. Só agrupar produtos depois de comprovar a mesma lista efetiva por produto. Europe não define os países da UE. ROW não implica cobertura mundial.
+
+### Condições para um piloto comercial
+
+Manter vendas externas bloqueadas até recuperar a Sandbox, reconciliar as associações históricas e concluir o [ensaio obrigatório](https://api.eneba.com/documentation/guide/testing-declared-stock-in-sandbox/). O processador e os callbacks desta etapa recusam Production. A passagem a Production exige revisão de código, base separada, conta verificada, segredos próprios, limites, alertas, agendamento e aprovação específica. O procedimento por anúncio, quarentena e recuperação está descrito em **Estratégia recomendada** abaixo. Não usar os 336 candidatos a metadados como inventário. Nenhuma operação de migração foi implementada.
+
 ## Resultado observado em 22/12/2026 · Etapa 5.2
 
 Na execução local autorizada com preferência IPv4, OAuth e GraphQL devolveram HTTP 200. A causa do 403 anterior permanece por demonstrar. A Sandbox repetiu HTTP 401 no GraphQL com a mesma preferência. Mantêm-se os dois vínculos históricos por reconciliar. Não executar mutações para diagnosticar permissões.

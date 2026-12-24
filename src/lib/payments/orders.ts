@@ -73,6 +73,7 @@ async function createOrder(buyer: Buyer, attemptId: string, cart: Cart, session:
   const products: CatalogGame[] = await ProductModel.find({
     _id: { $in: cart.map((line) => line.productId) },
     status: "active", type: "Game", source: "manual",
+    $or: [{ "eneba.imported": { $ne: true } }, { "eneba.commercialApproved": true }],
   }).select("name platform image salePrice").session(session).lean();
   const orderId = new Types.ObjectId();
   const items = cart.map(({ productId, quantity }) => {

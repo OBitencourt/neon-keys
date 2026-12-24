@@ -6,6 +6,7 @@ import { connectDB } from "@/src/lib/mongodb";
 import { ProductKeyModel } from "@/src/models/productKey";
 import { InventoryReservationModel } from "@/src/models/inventoryReservation";
 import { ProductModel } from "@/src/models/product";
+import { markStockChanged } from "./stockChange";
 import { decryptKey } from "./encryption";
 
 export type ReservationSource = "neonkeys" | "eneba";
@@ -33,6 +34,7 @@ interface ReservationResult {
 type Reservation = HydratedDocument<ReservationIdentity & {
   productId: Types.ObjectId;
   paymentOrderId?: Types.ObjectId;
+  enebaGroup?: string;
   quantity: number;
   keyIds: Types.ObjectId[];
   status: ReservationStatus;
@@ -134,6 +136,7 @@ async function finish(
     reservation.releasedAt = now;
   }
   await reservation.save({ session });
+  await markStockChanged(reservation.productId, session);
 }
 
 async function settle(
@@ -141,6 +144,7 @@ async function settle(
   operation: "replay" | "deliver" | "cancel",
   session: ClientSession,
 ) {
+  if (reservation.enebaGroup) throw new Error("Eneba order required");
   if (reservation.paymentOrderId) throw new Error("Payment reconciliation required");
   if (reservation.status !== "reserved") return;
 
@@ -160,12 +164,13 @@ async function allocateKeys(
   expiresAt: Date,
   session: ClientSession,
   payment?: { _id: Types.ObjectId; paymentOrderId: Types.ObjectId },
+  enebaGroup?: string,
 ) {
   // Versões anteriores na base partilhada procuram apenas expiresAt.
   // Nunca publicar um prazo de libertação local para stock ligado à Stripe.
   const lifetime = payment ?? { expiresAt };
   const [reservation] = await InventoryReservationModel.create(
-    [{ ...filter, ...lifetime, productId: productObjectId, quantity, keyIds: [], status: "reserved" }],
+    [{ ...filter, ...lifetime, enebaGroup, productId: productObjectId, quantity, keyIds: [], status: "reserved" }],
     { session },
   );
 
@@ -190,8 +195,53 @@ async function allocateKeys(
 
   reservation.keyIds = keyIds;
   await reservation.save({ session });
+  await markStockChanged(productObjectId, session);
   if (expiresAt.getTime() <= Date.now()) throw new ReservationExpiredError();
   return toResult(reservation);
+}
+
+export interface EnebaLine {
+  productId: Types.ObjectId;
+  auctionId: string;
+  quantity: number;
+  amount: number;
+}
+
+export async function reserveEnebaLine(session: ClientSession, group: string, line: EnebaLine, deadline: Date) {
+  return allocateKeys({ source: "eneba", referenceId: group + ":" + line.auctionId },
+    line.productId, line.quantity, deadline, session, undefined, group);
+}
+
+// O lote inteiro é validado antes de decidir entre entrega e expiração.
+export async function settleEneba(session: ClientSession, group: string, lines: EnebaLine[],
+  operation: "RESERVE" | "PROVIDE" | "CANCEL" | "EXPIRE") {
+  const reservations: Reservation[] = [];
+  for (const line of lines) {
+    const item = await InventoryReservationModel.findOne({
+      source: "eneba", enebaGroup: group, referenceId: group + ":" + line.auctionId,
+      productId: line.productId, quantity: line.quantity,
+    }).session(session);
+    if (!item || item.paymentOrderId || !item.expiresAt) throw new Error("Missing Eneba line");
+    reservations.push(item);
+  }
+  const status = reservations[0]?.status;
+  if (!status || reservations.some(r => r.status !== status)) throw new Error("Incomplete Eneba order");
+  if (status !== "reserved") return status;
+  const now = new Date();
+  const expired = reservations.some(r => r.expiresAt! <= now);
+  if (!expired && (operation === "RESERVE" || operation === "EXPIRE")) return status;
+  const action = expired ? "expired" : operation === "PROVIDE" ? "delivered" : "cancelled";
+  for (const r of reservations) await finish(r, action, now, session);
+  return action === "delivered" ? "delivered" : "released";
+}
+
+export async function readEnebaKeys(group: string, line: EnebaLine) {
+  const reservation = await InventoryReservationModel.findOne({
+    source: "eneba", enebaGroup: group, referenceId: group + ":" + line.auctionId,
+    productId: line.productId, quantity: line.quantity, status: "delivered",
+  }).session(null);
+  if (!reservation || reservation.paymentOrderId) throw new Error("Missing Eneba delivery");
+  return readDeliveredKeys(reservation);
 }
 
 export interface CheckoutLine {
@@ -382,7 +432,7 @@ export async function recoverExpiredReservations({
   if (productId !== undefined && !Types.ObjectId.isValid(productId)) {
     throw new Error("Invalid product ID");
   }
-  await connectDB();
+  const db = await connectDB();
   const filter = {
     ...(productId && { productId: new Types.ObjectId(productId) }),
     status: "reserved",
@@ -402,6 +452,12 @@ export async function recoverExpiredReservations({
       const changed = await inventoryTransaction(async (session) => {
         const reservation = await InventoryReservationModel.findOne({ ...filter, _id }).session(session);
         if (!reservation) return false;
+        if (reservation.enebaGroup) {
+          const order = await db.collection<{ _id: string; lines: EnebaLine[] }>("enebaorders")
+            .findOne({ _id: reservation.enebaGroup }, { session });
+          if (!order?.lines?.length) throw new Error("Missing Eneba order");
+          return await settleEneba(session, order._id, order.lines, "EXPIRE") === "released";
+        }
         await finish(reservation, "expired", new Date(), session);
         return true;
       });
