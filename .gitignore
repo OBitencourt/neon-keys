@@ -12,6 +12,7 @@
 
 # testing
 /coverage
+/.neon-keys-pilots/
 
 # next.js
 /.next/

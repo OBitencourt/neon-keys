@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkConfig, classifyDenial, inspectSeller, queries } from "./diagnose-eneba-production.mjs";
+import { checkConfig, classifyDenial, inspectDeclaredStatus, inspectSeller, queries } from "./diagnose-eneba-production.mjs";
 import { planCatalog } from "./eneba-catalog-plan.mjs";
 
 function listing() {
@@ -47,6 +47,34 @@ test("falha na consulta mínima impede todas as leituras seguintes", async () =>
   const calls = [];
   await assert.rejects(inspectSeller(async (op) => { calls.push(op); return null; }, {}));
   assert.deepEqual(calls, ["probe"]);
+});
+
+test("estado da conta não é inferido de anúncios ou callbacks e respeita a paginação", async () => {
+  const calls = [];
+  const result = await inspectDeclaredStatus(async (op, args) => {
+    calls.push(op);
+    if (op === "root") return { __schema: { queryType: { fields: [{ name: "S_stock" }] } } };
+    if (op === "callbacks") return { P_apiCallbacks: [] };
+    return { S_stock: {
+      pageInfo: { hasNextPage: !args.after, endCursor: "next" },
+      edges: (args.after ? [4] : [null, 0]).map(declaredStock => ({
+        node: { id: "private-" + declaredStock, declaredStock },
+      })),
+    } };
+  });
+  assert.deepEqual(calls, ["root", "declarations", "declarations", "callbacks"]);
+  assert.deepEqual(result, {
+    operations: ["S_stock"], auctions: 3, conventional: 1, zero: 1, positive: 1,
+    callbacks: { valid: true, count: 0, types: {} }, accountActivation: "unconfirmed",
+  });
+});
+
+test("declaração ausente ou inválida não equivale a null", async () => {
+  for (const declaredStock of [undefined, -1, "0"]) {
+    await assert.rejects(inspectDeclaredStatus(async () => ({
+      S_stock: { pageInfo: { hasNextPage: false }, edges: [{ node: { id: "x", declaredStock } }] },
+    })), /GraphQL/);
+  }
 });
 
 test("paginação, inventário misto, amostra restrita e relatório sem identificadores", async () => {

@@ -1,5 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
+import type { ObjectId } from "mongodb";
 import { getDb } from "@/src/lib/mongodb";
 import { accountRef } from "./account";
 import { sellerStock } from "./stock";
@@ -35,11 +36,36 @@ export async function processStockQueue(limit = 5) {
   const account = accountRef("sandbox", process.env.ENEBA_AUTH_ID);
   if (!allowed() || !account) throw new Error("Sandbox stock synchronization disabled");
   if (!Number.isInteger(limit) || limit < 1 || limit > 25) throw new Error("Invalid batch size");
+  return runBatch(account, limit, {
+    read: remoteQuantity,
+    async write(auctionId, quantity) {
+      if (!allowed()) throw new Error("Sandbox stock synchronization disabled");
+      const result = await enebaGraphQL<{ P_updateDeclaredStock: { success: boolean } }>(
+        UPDATE, { input: { statuses: [{ auctionId, declaredStock: quantity }] } },
+      );
+      if (result.P_updateDeclaredStock?.success !== true) throw new Error("Unconfirmed update");
+    },
+  });
+}
+
+type StockTransport = {
+  read(auctionId: string, productId: string): Promise<number>;
+  write(auctionId: string, quantity: number): Promise<void>;
+};
+
+// O ensaio só pode tratar o seu próprio InventoryTest e nunca usa o cliente Eneba.
+export function processInventoryTestQueue(id: ObjectId, simulated: StockTransport) {
+  if (process.env.VERCEL_ENV || process.env.ENEBA_ENV !== "sandbox" || !id) throw new Error("Local only");
+  return runBatch("inventory-test-" + id.toHexString(), 1, simulated, id);
+}
+
+async function runBatch(account: string, limit: number, transport: StockTransport, testId?: ObjectId) {
   const db = await getDb();
   if (db.databaseName !== "neonkeys-staging") throw new Error("Staging required");
   const products = db.collection("products");
   const scope = {
-    source: "manual", type: "Game", "eneba.environment": "sandbox", "eneba.accountRef": account,
+    source: "manual", ...(testId ? { type: "InventoryTest", _id: testId } : { type: "Game" }),
+    "eneba.environment": "sandbox", "eneba.accountRef": account,
     "eneba.syncEnabled": true, "eneba.imported": { $ne: true }, "eneba.status": "published",
     "eneba.auctionId": { $type: "string" }, "eneba.productId": { $type: "string" },
   };
@@ -76,20 +102,17 @@ export async function processStockQueue(limit = 5) {
         "eneba.accountRef": account, "eneba.environment": "sandbox", "eneba.auctionId": auctionId,
       });
       if (owners !== 1) throw new Error("Ambiguous auction");
-      const observed = await remoteQuantity(auctionId, productId);
+      const observed = await transport.read(auctionId, productId);
       const target = row.status === "active" ? await db.collection("productkeys").countDocuments({
         productId: row._id, status: "available", deliveredAt: null, reservationItemId: null,
       }) : 0;
-      if (observed !== target && await fresh() && allowed()) {
+      if (observed !== target && await fresh()) {
         try {
-          const result = await enebaGraphQL<{ P_updateDeclaredStock: { success: boolean } }>(
-            UPDATE, { input: { statuses: [{ auctionId, declaredStock: target }] } },
-          );
-          if (result.P_updateDeclaredStock?.success !== true) throw new Error("Unconfirmed update");
+          await transport.write(auctionId, target);
         } catch {
           // A resposta pode ter-se perdido. A leitura abaixo decide o resultado.
         }
-        confirmed = await remoteQuantity(auctionId, productId) === target;
+        confirmed = await transport.read(auctionId, productId) === target;
       } else {
         confirmed = observed === target;
       }

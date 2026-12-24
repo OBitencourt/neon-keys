@@ -38,6 +38,13 @@ function localConfig() {
 const productFields = "id name slug isSellable drm { slug } regions { code } type { value }";
 export const queries = Object.freeze({
   probe: "query { __typename }",
+  root: "query PublicOperations { __schema { queryType { fields { name } } } }",
+  declarations: `query Declarations($after: String) {
+    S_stock(first: 25, after: $after) {
+      pageInfo { hasNextPage endCursor }
+      edges { node { id declaredStock } }
+    }
+  }`,
   schema: `query SellerSchema {
     __schema { queryType { fields { name } } }
     product: __type(name: "S_API_Product") { fields { name } }
@@ -165,28 +172,8 @@ export async function inspectSeller(read, report, catalogOnly = false) {
     states: schema?.states?.enumValues?.map((e) => e.name),
   };
 
-  const rows = [];
-  const seen = new Set();
-  const cursors = new Set();
-  let after = null;
-  for (let page = 0; page < 100; page++) {
-    const stock = (await read("stock", { after }))?.S_stock;
-    if (!Array.isArray(stock?.edges) || typeof stock.pageInfo?.hasNextPage !== "boolean") {
-      throw new Error("GraphQL");
-    }
-    for (const { node } of stock.edges) {
-      if (!node.id || seen.has(node.id)) throw new Error("Pagination");
-      seen.add(node.id);
-      rows.push(node);
-    }
-    if (!stock.pageInfo.hasNextPage) {
-      report.complete = true;
-      break;
-    }
-    after = stock.pageInfo.endCursor;
-    if (!stock.edges.length || !after || cursors.has(after)) throw new Error("Pagination");
-    cursors.add(after);
-  }
+  const rows = await stockPages(read, "stock");
+  report.complete = true;
   report.stock = summarize(rows);
   if (catalogOnly) return rows;
 
@@ -202,6 +189,58 @@ export async function inspectSeller(read, report, catalogOnly = false) {
   report.callbacks = callbackSummary(await read("callbacks"));
   if (report.complete) report.keys = await activeKeys(read, rows);
   return rows;
+}
+
+async function stockPages(read, operation) {
+  const rows = [];
+  const seen = new Set();
+  const cursors = new Set();
+  let after = null;
+  for (let page = 0; page < 100; page++) {
+    const stock = (await read(operation, { after }))?.S_stock;
+    if (!Array.isArray(stock?.edges) || typeof stock.pageInfo?.hasNextPage !== "boolean") {
+      throw new Error("GraphQL");
+    }
+    for (const { node } of stock.edges) {
+      if (!node.id || seen.has(node.id)) throw new Error("Pagination");
+      seen.add(node.id);
+      rows.push(node);
+    }
+    if (!stock.pageInfo.hasNextPage) return rows;
+    after = stock.pageInfo.endCursor;
+    if (!stock.edges.length || !after || cursors.has(after)) throw new Error("Pagination");
+    cursors.add(after);
+  }
+  throw new Error("Pagination");
+}
+
+export async function inspectDeclaredStatus(read) {
+  const root = await read("root");
+  const rows = await stockPages(read, "declarations");
+  const counts = { conventional: 0, zero: 0, positive: 0 };
+  for (const { declaredStock } of rows) {
+    if (declaredStock === null) counts.conventional++;
+    else if (declaredStock === 0) counts.zero++;
+    else if (Number.isSafeInteger(declaredStock) && declaredStock > 0) counts.positive++;
+    else throw new Error("GraphQL");
+  }
+  return {
+    operations: root?.__schema?.queryType?.fields?.map(f => f.name) ?? null,
+    auctions: rows.length, ...counts,
+    callbacks: callbackSummary(await read("callbacks")),
+    accountActivation: "unconfirmed",
+  };
+}
+
+// Piloto local. Nunca consultar S_keys nem corpos de callbacks.
+export async function readSellerCatalog(report) {
+  const env = localConfig();
+  const read = await authenticate(env, report);
+  const rows = await inspectSeller(read, report, true);
+  if (!report.complete) throw new Error("Pagination");
+  const { accountRef } = createJiti(import.meta.url)("../src/lib/eneba/account.ts");
+  const scope = { environment: "production", accountRef: accountRef("production", env.ENEBA_PROD_AUTH_ID) };
+  return { scope, rows: rows.map(row => ({ ...row, ...scope })) };
 }
 
 // Só metadados locais e nenhuma inicialização automática de modelos.
@@ -239,9 +278,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const report = { oauth: false, complete: false };
   try {
     const mode = process.argv[2];
-    if (process.argv.length !== 3 || !["--check-config", "--probe", "--read-only", "--catalog-only"].includes(mode)) throw new Error();
-    const env = localConfig();
-    if (mode !== "--check-config") {
+    if (process.argv.length !== 3 || !["--check-config", "--probe", "--read-only", "--catalog-only", "--declared-status"].includes(mode)) throw new Error();
+    if (mode === "--declared-status") {
+      const read = await authenticate(localConfig(), report);
+      report.oauth = true;
+      const status = await inspectDeclaredStatus(read);
+      Object.assign(report, status);
+      report.complete = Boolean(status.callbacks.valid && status.operations);
+      if (!report.complete) process.exitCode = 1;
+    } else if (mode === "--check-config") localConfig();
+    else {
+      const env = localConfig();
       const read = await authenticate(env, report);
       report.oauth = true;
       if (mode === "--probe") {
