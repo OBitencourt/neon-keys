@@ -7,7 +7,10 @@ import { ProductModel } from "@/src/models/product";
 export async function markStockChanged(productId: Types.ObjectId | string, session: ClientSession) {
   await ProductModel.updateOne({
     _id: productId, source: "manual", "eneba.syncEnabled": true,
-    "eneba.imported": { $ne: true }, "eneba.environment": "sandbox",
+    $or: [
+      { "eneba.environment": "sandbox", "eneba.imported": { $ne: true } },
+      { "eneba.environment": "production", "eneba.imported": true, "eneba.status": "published" },
+    ],
     "eneba.accountRef": { $type: "string" },
   }, {
     $inc: { "eneba.stockSync.revision": 1 },

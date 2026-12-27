@@ -1,4 +1,6 @@
 import "server-only";
+import { createHash } from "node:crypto";
+import { productionSeller } from "./account";
 
 const ENEBA_CLIENT_ID =
   "917611c2-70a5-11e9-00c4-ee691bb8bfaa";
@@ -29,8 +31,21 @@ let cachedToken: {
 } | null = null;
 
 let pendingToken: Promise<string> | null = null;
+let tokenScope = "";
 
 function getConfig() {
+  if (process.env.ENEBA_ENV === "production") {
+    productionSeller(process.env);
+    const clientId = process.env.ENEBA_PROD_CLIENT_ID;
+    if (!clientId || createHash("sha256").update(clientId).digest("hex") !==
+        "0a46b003b11ef18ab3985aac7a2d66e9b7aab44b87bc836ed1cfbe9ac0342f3a") {
+      throw new Error("Invalid production client");
+    }
+    return {
+      authUrl: "https://user.eneba.com/oauth/token", apiUrl: "https://api.eneba.com/",
+      clientId, authId: process.env.ENEBA_PROD_AUTH_ID!, authSecret: process.env.ENEBA_PROD_AUTH_SECRET!,
+    };
+  }
   if (process.env.ENEBA_ENV !== "sandbox" || process.env.VERCEL_ENV === "production") {
     throw new Error("Eneba is restricted to sandbox");
   }
@@ -43,23 +58,23 @@ function getConfig() {
   }
 
   return {
-    baseUrl: SANDBOX_URL,
+    authUrl: SANDBOX_URL + "/oauth/token", apiUrl: SANDBOX_URL + "/graphql/", clientId: ENEBA_CLIENT_ID,
     authId,
     authSecret,
   };
 }
 
 async function requestToken(): Promise<string> {
-  const { baseUrl, authId, authSecret } = getConfig();
+  const { authUrl, authId, authSecret, clientId } = getConfig();
 
   const body = new URLSearchParams({
-    client_id: ENEBA_CLIENT_ID,
+    client_id: clientId,
     grant_type: "api_consumer",
     id: authId,
     secret: authSecret,
   });
 
-  const response = await fetch(`${baseUrl}/oauth/token`, {
+  const response = await fetch(authUrl, {
     method: "POST",
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
@@ -78,7 +93,8 @@ async function requestToken(): Promise<string> {
 
   const data = (await response.json()) as TokenResponse;
 
-  if (!data.access_token || !data.expires_in) {
+  if (!data.access_token || !Number.isFinite(data.expires_in) || data.expires_in <= 0 ||
+      (data.token_type && data.token_type.toLowerCase() !== "bearer")) {
     throw new Error("Invalid Eneba token response");
   }
 
@@ -111,10 +127,16 @@ async function executeGraphQL<T>(
   variables: Record<string, unknown>,
   retryAuth: boolean,
 ): Promise<T> {
-  const { baseUrl } = getConfig();
+  const { apiUrl, authId, authSecret } = getConfig();
+  const scope = createHash("sha256").update(JSON.stringify([apiUrl, authId, authSecret])).digest("hex");
+  if (scope !== tokenScope) {
+    if (pendingToken) throw new Error("Seller configuration changed");
+    cachedToken = null;
+    tokenScope = scope;
+  }
   const token = await getAccessToken();
 
-  const response = await fetch(`${baseUrl}/graphql/`, {
+  const response = await fetch(apiUrl, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -144,7 +166,9 @@ async function executeGraphQL<T>(
     (await response.json()) as GraphQLResponse<T>;
 
   if (result.errors?.length) {
-    throw new Error("Eneba GraphQL returned errors");
+    const code = result.errors[0]?.extensions?.code;
+    throw new Error("Eneba GraphQL returned errors" +
+      (code && /^[A-Z_]{2,60}$/.test(code) ? " " + code : ""));
   }
 
   if (!result.data) {
@@ -159,5 +183,16 @@ export async function enebaGraphQL<T>(
   variables: Record<string, unknown> = {},
 ): Promise<T> {
   // Uma mutação pode já ter sido aceite. Só repetir leituras explícitas.
-  return executeGraphQL<T>(query, variables, /^\s*query\b/.test(query));
+  const read = /^\s*query\b/.test(query);
+  if (process.env.ENEBA_ENV === "production" && !read) {
+    const match = /^\s*mutation\s+(\w+)/.exec(query)?.[1];
+    const operator = !process.env.VERCEL && process.env.ENEBA_PROD_OPERATION;
+    if (!(match === "SetStock" && (process.env.ENEBA_PROD_STOCK_SYNC === "true" ||
+          operator === "zero" || operator === "rollback")) &&
+        !(match === "EnableDeclaredStock" && operator === "enable") &&
+        !(match === "RegisterCallback" && operator === "register")) {
+      throw new Error("Eneba production mutation disabled");
+    }
+  }
+  return executeGraphQL<T>(query, variables, read);
 }

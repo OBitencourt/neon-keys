@@ -62,7 +62,7 @@ export function searchTitle(game: Game) {
   const name = normalizedTitle(game.name);
   if (!game.eneba?.imported) return name;
   // Só retirar o sufixo comercial reconhecido. Preservar edição, ano, números e sinais.
-  return name.replace(/\s+(?:\(pc\)\s+)?(?:steam|uplay|ubisoft connect|xbox|gog|windows store|riot games|giants software)\s+key(?:\s+(?:global|latam|europe|row|brazil|turkey|poland|united kingdom|united states|argentina))?$/, "");
+  return name.replace(/\s+(?:\(pc\)\s+)?(?:steam|uplay|ubisoft connect|xbox|gog|windows store|riot games|giants software)\s+key(?:\s+\(pc\))?(?:\s+(?:global|latam|europe|row|brazil|turkey|poland|united kingdom|united states|argentina))?$/, "");
 }
 
 export function automaticMatch(game: Game, candidates: Candidate[], complete: boolean) {
@@ -91,13 +91,38 @@ const available = cache(async url => {
   return /^image\/(jpeg|png|webp)\b/i.test(res.headers.get("content-type") ?? "");
 });
 
+// Alguns jogos utilizam uma pasta diferente por imagem. Nunca aceitar URLs externas do manifesto.
+const libraryAssets = cache(async key => {
+  const input = { ids: [{ appid: Number(key) }], context: { language: "english", country_code: "PT" },
+    data_request: { include_assets: true } };
+  const data = await json("https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json=" +
+    encodeURIComponent(JSON.stringify(input)));
+  const [item] = z.array(z.object({ id: z.literal(Number(key)), assets: z.record(z.string(), z.unknown()) }))
+    .length(1).parse(data?.response?.store_items);
+  return item.assets;
+});
+
 async function artwork(appId: number, kind: "Cover" | "Hero") {
   const file = kind === "Cover" ? "library_600x900" : "library_hero";
   const base = "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/" + appId + "/";
   const results = [];
   for (const suffix of ["_2x", ""]) {
     const url = base + file + suffix + ".jpg";
-    if (await available(url)) results.push({ url, label: kind + (suffix ? " 2x" : "") });
+    if (await available(url).catch(() => false)) results.push({ url, label: kind + (suffix ? " 2x" : "") });
+  }
+  if (!results.length) {
+    const assets = await libraryAssets(String(appId)).catch(() => null);
+    const field = kind === "Cover" ? "library_capsule" : "library_hero";
+    for (const suffix of ["_2x", ""]) {
+      const path = assets?.[field + suffix];
+      if (typeof path !== "string") continue;
+      const versioned = /^[a-f0-9]{40}\//i.test(path) &&
+        [file, field].some(name => path.slice(41) === name + suffix + ".jpg");
+      const portrait = kind === "Cover" && !suffix && path === "portrait.png";
+      if (!versioned && !portrait) continue;
+      const url = base + path;
+      if (await available(url).catch(() => false)) results.push({ url, label: kind + (suffix ? " 2x" : "") });
+    }
   }
   return results;
 }
@@ -118,7 +143,7 @@ export async function steamImages(appId: number, strict = false) {
   if (strict) {
     for (let i = 0; i < screenshots.length; i += 2) {
       const pair = screenshots.slice(i, i + 2);
-      const ok = await Promise.all(pair.map(available));
+      const ok = await Promise.all(pair.map(url => available(url).catch(() => false)));
       verified.push(...pair.filter((_, n) => ok[n]));
     }
   }

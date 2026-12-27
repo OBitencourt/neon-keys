@@ -36,6 +36,7 @@ export default async function EditProductPage({ params }: PageProps) {
   const inventory = presentProduct({
     _id: id, name: product.name, platform: product.platform, region: product.region,
     salePrice: product.salePrice, status: product.status, eneba: product.eneba,
+    image: product.image, hasDescription: Boolean(product.description?.trim()),
     counts: {}, available: quantities.get(id) ?? 0,
   });
 
@@ -60,7 +61,7 @@ export default async function EditProductPage({ params }: PageProps) {
         steamAppId: product.steamAppId ?? null,
         excludedCountries: product.excludedCountries ?? [],
         status: product.status,
-        publishedOnEneba: product.eneba?.status === "published",
+        publishedOnEneba: product.eneba?.status === "published" && !product.eneba?.imported,
       }}
     />
   );

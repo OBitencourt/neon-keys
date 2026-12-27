@@ -97,8 +97,16 @@ export const createProductSchema = productBase
 
 export const updateProductSchema = productBase
   .omit({ keys: true })
-  .extend({ status: z.enum(["active", "inactive"]), approveCommercial: z.boolean().optional() })
-  .superRefine(checkRegion);
+  .extend({ status: z.enum(["active", "inactive"]), approveCommercial: z.boolean().optional(),
+    salePrice: z.union([euroPrice, z.literal(0)]) })
+  .superRefine((data, ctx) => {
+    const draft = data.status === "inactive" && !data.approveCommercial;
+    if (!draft || data.regionPreset !== "CUSTOM" || data.includedCountries.length || data.excludedCountries.length) {
+      checkRegion(data, ctx);
+    }
+    if (!draft && !data.salePrice) ctx.addIssue({ code: "custom", path: ["salePrice"],
+      message: "Indique um preço de venda superior a zero." });
+  });
 
 export const addKeysSchema = productBase
   .pick({ keys: true })

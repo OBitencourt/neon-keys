@@ -10,7 +10,7 @@ function groupBy(rows, key) {
   return groups;
 }
 
-function identity(product) {
+export function identity(product) {
   return JSON.stringify([
     product.name?.trim().toLowerCase(), product.drm?.slug,
     product.type?.value, (product.regions ?? []).map((r) => r?.code).sort(),

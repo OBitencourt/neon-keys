@@ -7,7 +7,7 @@ import { stockLabel, purchasable } from "@/src/utils/availability";
 import type { Product } from "@/src/types/product";
 
 export default function AddToCartButton({ product }: { product: Product }) {
-  const { addItem, hydrated, remaining, full } = usePurchase(product);
+  const { add, message, hydrated, remaining, full } = usePurchase(product);
   const [selected, setSelected] = useState(1);
   const router = useRouter();
   const quantity = Math.min(selected, remaining);
@@ -28,16 +28,15 @@ export default function AddToCartButton({ product }: { product: Product }) {
           </div>
         </div>
         <span className="text-sm text-neon-gray" role="status">
-          {stockLabel(product)}
-          {full ? " · Bag full" : !remaining && purchasable(product) > 0 ? " · Bag limit reached" : ""}
+          {stockLabel(product) || (full ? "Bag full" : !remaining && purchasable(product) ? "Bag limit reached" : message)}
         </span>
       </div>
       <div className="flex gap-3 sm:gap-4">
         <button type="button" disabled={disabled} className={button + " bg-neon-gradient"}
-          onClick={() => addItem(product, quantity)}>ADD TO BAG</button>
+          onClick={() => add(quantity)}>ADD TO BAG</button>
         <button type="button" disabled={disabled} className={button + " border border-neon-pink text-neon-pink"}
-          onClick={() => {
-            if (addItem(product, quantity, false)) router.push("/checkout");
+          onClick={async () => {
+            if (await add(quantity, false)) router.push("/checkout");
           }}>BUY NOW</button>
       </div>
     </>

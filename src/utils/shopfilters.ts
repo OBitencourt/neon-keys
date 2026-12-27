@@ -1,6 +1,13 @@
 import type { GameGenre, Product } from "../types/product";
 import { getDiscountPercent } from "./priceFunctions";
 
+export function shopPage(results: Product[], page: number) {
+  const size = 24;
+  const pages = Math.max(1, Math.ceil(results.length / size));
+  const current = Math.min(pages, Math.max(1, page));
+  return { current, pages, rows: results.slice((current - 1) * size, current * size) };
+}
+
 export interface ShopFilterState {
   category: string;
   genres: GameGenre[];

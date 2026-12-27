@@ -191,7 +191,7 @@ export default function EditProductForm({
                 <h2 className="font-bold">Revisão comercial · {inventory.commercialApproved ? "Aprovada" : "Pendente"}</h2>
                 <p>Região Eneba · {inventory.originalRegions.map(pt).join(", ")} · {pt(inventory.commercialStatus)}</p>
                 <ul>{inventory.reviewReasons.map(reason => <li key={reason}>{pt(reason)}</li>)}</ul>
-                <p>Confirme a edição, o DRM e os países no produto e no fornecedor. Guarde a aprovação antes de ativar. Rascunhos sintéticos ficam inativos.</p>
+                <p>Para guardar um rascunho incompleto, escolha Inativo e deixe a confirmação desmarcada. Os testes ficam inativos.</p>
                 <label className="flex items-start gap-2">
                   <input type="checkbox" checked={approve} onChange={event => setApprove(event.target.checked)} />
                   Verifiquei a associação, a edição e as restrições de ativação desta chave. Aprovar os dados comerciais.
@@ -283,7 +283,7 @@ export default function EditProductForm({
                   <input
                     required
                     type="number"
-                    min="0.01"
+                    min={inventory.imported && form.status === "inactive" && !approve ? "0" : "0.01"}
                     step="0.01"
                     className={fieldClass}
                     value={form.salePrice}
@@ -390,7 +390,7 @@ export default function EditProductForm({
                   value={form.status}
                   onChange={(e) => update("status", e.target.value)}
                 >
-                  <option disabled={inventory.imported && (!inventory.commercialApproved || !inventory.canActivate)} value="active">Ativo</option>
+                  <option disabled={inventory.imported && (!inventory.canActivate || (!inventory.commercialApproved && !approve))} value="active">Ativo</option>
                   <option value="inactive">Inativo</option>
                 </select>
               </div>

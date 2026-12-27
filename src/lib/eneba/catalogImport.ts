@@ -90,6 +90,7 @@ export function buildPlan(rows: Listing[], destination: Destination[], scope: Sc
     if (row.product?.isSellable !== true) reasons.push("notSellable");
     if (!row.product?.slug?.trim()) reasons.push("missingSlug");
     if (row.blocked !== false || row.hidden !== false || row.enabled !== true) reasons.push("verifyVisibility");
+    if (scope.environment === "production" && row.price?.amount > 99_999_999) reasons.push("checkPrice");
     if (current && !current.eneba?.imported) reasons.push("manualLink");
     if (action !== "duplicate" && action !== "incompatible" &&
         reasons.some((reason) => !["onHold", "declaredStock"].includes(reason))) action = "review";
@@ -125,10 +126,15 @@ export function draftFor(row: ImportRow) {
   if (!row.platform || (row.action !== "createDraft" && !row.reviewDraft)) throw new Error("Review required");
   const region = row.region ?? { regionPreset: "CUSTOM" as const, includedCountries: [] };
   const { environment, accountRef, productId } = row.reference;
+  if (environment === "production" && (!Number.isSafeInteger(row.referencePrice) ||
+      row.referencePrice < 1 || row.referencePrice > 99_999_999 || row.reasons.includes("checkPrice"))) {
+    throw new Error("Invalid seller price");
+  }
   const suffix = createHash("sha256").update(JSON.stringify([environment, accountRef, productId])).digest("hex");
   return {
     slug: "eneba-" + suffix, name: row.name, platform: row.platform,
-    source: "manual", type: "Game", status: "inactive", salePrice: 0,
+    source: "manual", type: "Game", status: "inactive",
+    salePrice: environment === "production" ? row.referencePrice / 100 : 0,
     region: row.region ? regionLabel(region) : "Pending", ...region,
     allowedCountries: storedAllowedCountries(region),
     eneba: {

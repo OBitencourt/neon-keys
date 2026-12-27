@@ -51,7 +51,7 @@ export function OrderHistory({ orders }: { orders: Order[] }) {
         </h1>
 
         <p className="mt-1 text-sm text-neon-gray lg:text-base">
-          Your checkout history · Test mode
+          Your checkout history{process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY?.startsWith("pk_test_") && " · Test mode"}
         </p>
       </header>
 

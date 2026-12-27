@@ -5,7 +5,7 @@ import ShopBanner from "@/src/components/shop/shopbanner";
 import ShopFilters from "@/src/components/shop/shopFilters";
 import ProductCard from "@/src/components/productcard";
 import type { Product } from "@/src/types/product";
-import { initialFilters, shopOptions, shopResults } from "@/src/utils/shopfilters";
+import { initialFilters, shopOptions, shopPage, shopResults } from "@/src/utils/shopfilters";
 import Link from "next/link";
 
 const sortOptions = [
@@ -23,10 +23,17 @@ export default function ShopClient({ products, search, genre, platform, sort }: 
   const [filters, setFilters] = useState(() => initialFilters(options.maximum, genre, platform));
   const [sortBy, setSortBy] = useState(sort === "discount" ? sort : "newest");
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [page, setPage] = useState(1);
   const filteredProducts = useMemo(
     () => shopResults(products, filters, sortBy, search),
     [products, filters, sortBy, search],
   );
+
+  const { current, pages, rows } = shopPage(filteredProducts, page);
+  function navigate(next: number) {
+    setPage(next);
+    document.getElementById("shop-results")?.scrollIntoView({ block: "start" });
+  }
 
   // Trava o scroll enquanto o modal de filtros está aberto
   useEffect(() => {
@@ -74,11 +81,11 @@ export default function ShopClient({ products, search, genre, platform, sort }: 
               ×
             </button>
 
-            <ShopFilters options={options} filters={filters} onChange={setFilters} />
+            <ShopFilters options={options} filters={filters} onChange={value => { setFilters(value); setPage(1); }} />
           </div>
         </div>
 
-        <div className="w-full min-w-0 flex-1">
+        <div id="shop-results" className="w-full min-w-0 flex-1 scroll-mt-24">
           {/* Contagem de resultados + ordenação */}
           <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-sm text-end text-neon-gray">
@@ -90,7 +97,7 @@ export default function ShopClient({ products, search, genre, platform, sort }: 
               <select
                 aria-label="Sort products"
                 value={sortBy}
-                onChange={(e) => setSortBy(e.target.value)}
+                onChange={(e) => { setSortBy(e.target.value); setPage(1); }}
                 className="cursor-pointer appearance-none rounded-lg bg-black px-3 py-2 text-sm text-neon-white outline-none sm:px-4 sm:text-md"
               >
                 {sortOptions.map((opt) => (
@@ -115,13 +122,20 @@ export default function ShopClient({ products, search, genre, platform, sort }: 
             </p>
           )}
           <div className="grid grid-cols-2 gap-4 sm:gap-6 lg:grid-cols-3 2xl:grid-cols-4 lg:gap-7">
-            {filteredProducts.map((product) => (
+            {rows.map((product) => (
               <ProductCard
                 key={product.id}
                 product={product}
               />
             ))}
           </div>
+          {pages > 1 && (
+            <nav aria-label="Product pages" className="mt-8 flex justify-center gap-6 text-sm text-neon-white">
+              <button disabled={current === 1} className="disabled:opacity-40" onClick={() => navigate(current - 1)}>Previous</button>
+              <span aria-live="polite">{current} / {pages}</span>
+              <button disabled={current === pages} className="disabled:opacity-40" onClick={() => navigate(current + 1)}>Next</button>
+            </nav>
+          )}
         </div>
       </div>
 

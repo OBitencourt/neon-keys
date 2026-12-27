@@ -1,6 +1,6 @@
 "use client";
 
-import { quantityLimit, stockIssue, stockLabel } from "@/src/utils/availability";
+import { quantityLimit, stockIssue } from "@/src/utils/availability";
 import { PLATFORM_ICONS, DEFAULT_PLATFORM_ICON } from "@/src/utils/platformIcons";
 import { GameImage } from "@/src/components/gameImage";
 import Image from "next/image";
@@ -22,8 +22,8 @@ export default function CartItemsList({
 }: CartItemsListProps) {
   return (
     <div className="flex flex-col gap-4">
-      {items.map(({ product, quantity }) => {
-        const issue = stockIssue({ product, quantity });
+      {items.map(({ product, quantity, increaseFailed }) => {
+        const issue = stockIssue({ product, quantity }) || (increaseFailed && "Could not add more units.");
         const discount = getDiscountPercent(
           product.price,
           product.originalPrice,
@@ -116,9 +116,9 @@ export default function CartItemsList({
                 </div>
 
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                  {checked && (
-                    <p className={issue ? "text-sm text-red-400" : "text-sm text-neon-gray"}>
-                      {issue || stockLabel(product)}
+                  {checked && issue && (
+                    <p role="status" className="text-sm text-red-400">
+                      {issue}
                     </p>
                   )}
                   <div className="flex bg-neon-gradient p-0.5 items-center rounded-lg overflow-hidden">

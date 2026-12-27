@@ -32,20 +32,19 @@ export default function ShopBanner() {
             </div>
           </div>
 
-          {/* Feature 2: Test payments */}
           <div className="flex items-center gap-2.5 sm:gap-3">
             <div className="flex h-10 w-10 sm:h-12 sm:w-12 items-center justify-center shrink-0 rounded-full border border-neon-orange p-2">
               <Image
                 src="/escudo1.svg"
-                alt="Test payments"
+                alt="Payments"
                 width={40}
                 height={40}
                 className="h-full w-full object-contain"
               />
             </div>
             <div>
-              <p className="text-neon-white text-sm sm:text-base md:text-lg font-regular">Test payments</p>
-              <p className="text-neon-gray text-xs sm:text-sm md:text-md">Stripe Test Mode</p>
+              <p className="text-neon-white text-sm sm:text-base md:text-lg font-regular">Payments</p>
+              <p className="text-neon-gray text-xs sm:text-sm md:text-md">Stripe{process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY?.startsWith("pk_test_") && " Test Mode"}</p>
             </div>
           </div>
 

@@ -7,7 +7,7 @@ import type { Product } from "../types/product";
 import { formatPrice, getDiscountPercent } from "../utils/priceFunctions";
 import { getProductUrl } from "../utils/slug";
 import { PLATFORM_ICONS, DEFAULT_PLATFORM_ICON } from "../utils/platformIcons";
-import { purchasable, stockLabel } from "@/src/utils/availability";
+import { purchasable } from "@/src/utils/availability";
 import { usePurchase } from "@/src/context/cartContext";
 
 
@@ -16,7 +16,7 @@ interface ProductCardProps {
 }
 
 export default function ProductCard({ product }: ProductCardProps) {
-  const { addItem, remaining, full, hydrated } = usePurchase(product);
+  const { add, message, remaining, full, hydrated } = usePurchase(product);
   const { name, image, price, originalPrice, platform, genre } = product;
   const discount = getDiscountPercent(price, originalPrice);
   const iconSrc = PLATFORM_ICONS[platform] || DEFAULT_PLATFORM_ICON;
@@ -72,7 +72,7 @@ export default function ProductCard({ product }: ProductCardProps) {
                 <span className="rounded-md border border-neon-gray/15 bg-neon-gray/15 px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-wide text-white md:px-2.5 md:text-[11px]">
                   {genre}
                 </span>
-                <span className="text-[10px] text-neon-gray md:text-xs">{stockLabel(product)}</span>
+                <span role="status" className="text-[10px] text-neon-gray md:text-xs">{message}</span>
               </div>
 
               <div className="mt-auto pt-1.5 md:pt-2">
@@ -98,7 +98,7 @@ export default function ProductCard({ product }: ProductCardProps) {
                     <button
                       type="button"
                       disabled={!hydrated || !remaining}
-                      onClick={() => addItem(product)}
+                      onClick={() => add()}
                       className="group relative z-10 disabled:cursor-not-allowed disabled:opacity-60 flex w-full items-center justify-center gap-1 overflow-hidden rounded-full py-1.5 text-[10px] font-semibold text-neon-white transition-colors md:gap-2 md:py-2 md:text-xs"
                     >
                       <span

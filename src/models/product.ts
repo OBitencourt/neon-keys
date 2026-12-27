@@ -75,6 +75,7 @@ const productSchema = new Schema(
       accountRef: String,
       imported: Boolean,
       commercialApproved: Boolean,
+      declarationIntent: { type: String, enum: ["zero", "rollback"] },
       reviewReasons: { type: [String], default: undefined },
       stockSync: {
         revision: Number,

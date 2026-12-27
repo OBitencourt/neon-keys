@@ -15,6 +15,7 @@ const candidates = [{ id: 8, name: "Orbit" }, { id: 9, name: "Orbit Deluxe" }];
 
 test("Steam conserva a edição e só propõe a correspondência exata e única", () => {
   assert.equal(searchTitle(game), "orbit deluxe");
+  assert.equal(searchTitle({ ...game, name: "Orbit Deluxe Steam Key (PC) LATAM" }), "orbit deluxe");
   assert.equal(automaticMatch(game, candidates, true), 9);
   assert.equal(automaticMatch(game, candidates.slice(0, 1), true), undefined);
   assert.equal(automaticMatch(game, [...candidates, { id: 10, name: "Orbit Deluxe" }], true), undefined);
@@ -61,6 +62,31 @@ test("Steam partilha pesquisa e imagens entre variantes regionais e não aceita 
   await assert.rejects(previewContent(game, 77));
 });
 
+test("Steam valida App ID e caminhos de imagens versionadas antes de usar a CDN", async t => {
+  const hash = "a".repeat(40);
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (init.method === "HEAD") {
+      assert(url.startsWith("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/"));
+      if (url.endsWith("/23/portrait.png")) return new Response(null, { headers: { "Content-Type": "image/png" } });
+      return new Response(null, { status: url.includes(hash) ? 200 : 404, headers: { "Content-Type": "image/jpeg" } });
+    }
+    if (url.includes("GetItems") && decodeURIComponent(url).includes('"appid":23')) {
+      return Response.json({ response: { store_items: [{ id: 23, assets: { library_capsule: "portrait.png" } }] } });
+    }
+    if (url.includes("GetItems")) return Response.json({ response: { store_items: [{ id: 21, assets: {
+      library_capsule_2x: hash + "/library_capsule_2x.jpg", library_capsule: hash + "/library_600x900.jpg",
+      library_hero: hash + "/../library_hero.jpg",
+    } }] } });
+    return Response.json({});
+  });
+  const { steamImages } = load("../src/lib/admin/steam.ts");
+  const images = await steamImages(21);
+  assert.equal(images.covers.length, 2);
+  assert.equal(images.heroes.length, 0);
+  assert.equal((await steamImages(22)).covers.length, 0);
+  assert.equal((await steamImages(23)).covers.length, 1);
+});
+
 test("paginação por 25, contagem antes do limite e desempate por ID", () => {
   const pipeline = catalogPipeline({ page: "3", sort: "price" });
   const { rows, total } = pipeline.at(-1).$facet;
@@ -70,6 +96,15 @@ test("paginação por 25, contagem antes do limite e desempate por ID", () => {
   assert.equal(queryOptions({ page: "-1", sort: "__proto__" }).sort, "newest");
   assert.equal(queryOptions({ page: "bad" }).page, 1);
   assert.ok(catalogPipeline({ filter: "empty" }).some(stage => stage.$match?.available === 0));
+});
+
+test("enriquecimento não deixa o aviso de conteúdo em falta nem aprova o jogo", () => {
+  const row = { hasDescription: true, image: "cover", salePrice: 4, counts: {},
+    eneba: { imported: true, reviewReasons: ["edition", "missingContent", "verifyRegion"] } };
+  const view = presentProduct(row);
+  assert.deepEqual(view.reviewReasons, ["edition", "verifyRegion"]);
+  assert.equal(view.commercialApproved, false);
+  assert.ok(presentProduct({ ...row, image: "" }).reviewReasons.includes("missingContent"));
 });
 
 test("filtros usam texto literal, estado e plataforma e separam a origem externa", () => {

@@ -7,7 +7,7 @@ import { connectDB } from "@/src/lib/mongodb";
 import { OrderModel } from "@/src/models/order";
 import { inventoryTransaction, finishCheckout } from "@/src/lib/inventory/reservations";
 import { CheckoutError, getOrder, type Buyer, type CheckoutOrder, type CheckoutRequest } from "./orders";
-import { testStripe } from "./stripe";
+import { livePayments, paymentStripe } from "./stripe";
 
 type Action = CheckoutRequest["action"];
 const busy = () => new CheckoutError(409, "Checkout is being updated. Please retry shortly.");
@@ -18,7 +18,7 @@ function verifyIntent(order: CheckoutOrder, intent: Stripe.PaymentIntent) {
     total !== order.total || !intent.id || !Number.isSafeInteger(order.total) || order.total <= 0 ||
     (intent.status === "succeeded" && intent.amount_received !== order.total) ||
     (intent.status === "canceled" && intent.amount_received !== 0) ||
-    intent.livemode !== false || intent.metadata?.orderId !== order._id.toString() ||
+    intent.livemode !== livePayments() || intent.metadata?.orderId !== order._id.toString() ||
     intent.amount !== order.total || intent.currency !== "eur" || order.currency !== "EUR" ||
     (order.stripePaymentIntentId && order.stripePaymentIntentId !== intent.id)
   ) {
@@ -214,7 +214,7 @@ export async function reconcileExpiredPayments(
 }
 
 export async function checkout(buyer: Buyer, request: CheckoutRequest) {
-  const stripe = testStripe();
+  const stripe = paymentStripe();
   await connectDB();
   if (request.action === "start") {
     await reconcileExpiredPayments(stripe, { userId: buyer.id }, request.attemptId);
@@ -267,7 +267,7 @@ export async function reconcilePaymentBatch() {
   }).sort({ updatedAt: 1, _id: 1 }).limit(5).lean();
   let failed = 0;
   if (orders.length) {
-    const stripe = testStripe();
+    const stripe = paymentStripe();
     for (const order of orders) {
       try {
         await synchronize(stripe, order, "status");

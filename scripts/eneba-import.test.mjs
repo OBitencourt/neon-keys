@@ -310,8 +310,39 @@ test("editor recusa ativação sem aprovação, com região global indevida ou c
     }), { params: { id } });
   }
   assert.equal((await save({ status: "active", approveCommercial: true })).status, 409);
+  const incomplete = await save({ approveCommercial: true, description: " ", image: "" });
+  assert.equal(incomplete.status, 409);
+  assert.match((await incomplete.json()).error, /descrição.*capa/);
+  assert.equal((await save({ approveCommercial: false, description: "", salePrice: 0,
+    includedCountries: [], image: "" })).status, 200);
+  assert.equal(local.eneba.commercialApproved, false);
   assert.equal((await save({ regionPreset: "GLOBAL", approveCommercial: true })).status, 409);
   assert.equal((await save({ approveCommercial: true })).status, 200);
   assert.equal(local.eneba.commercialApproved, true);
   assert.equal((await save({ status: "active" })).status, 409);
+});
+
+test("preço inicial vem do vendedor em cêntimos EUR, sem margem nem substituição de preços locais", async () => {
+  const seller = { environment: "production", accountRef: "seller" };
+  const item = { ...structuredClone(rows[0]), ...seller, price: { currency: "EUR", amount: 1399 },
+    lowestPrice: { amount: 15 }, onHand: 99 };
+  const store = memory();
+  const run = () => importCatalog([item], seller, store, [item.id], false);
+  assert.equal((await run()).completed, 1);
+  const [game] = store.documents;
+  assert.equal(game.salePrice, 13.99);
+  assert.equal(game.status, "inactive");
+  assert.equal(game.eneba.syncEnabled, false);
+  assert.equal(game.eneba.referenceCents, 1399);
+  assert.equal(game.eneba.onHand, undefined);
+  game.salePrice = 7.25;
+  item.price.amount = 1567;
+  assert.equal((await run()).completed, 1);
+  assert.equal(game.eneba.referenceCents, 1567);
+  assert.equal(game.salePrice, 7.25);
+  assert.equal(store.documents.length, 1);
+  for (const price of [{ amount: 112, currency: "USD" }, { amount: 1.5, currency: "EUR" },
+    { amount: 0, currency: "EUR" }, { amount: 100000000, currency: "EUR" }]) {
+    assert.equal(buildPlan([{ ...item, price }], [], seller)[0].canImport, false);
+  }
 });

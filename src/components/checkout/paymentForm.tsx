@@ -9,7 +9,7 @@ import { Elements, PaymentElement, useElements, useStripe } from "@stripe/react-
 import { loadStripe } from "@stripe/stripe-js/pure";
 
 const publicKey = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY;
-const stripePromise = publicKey?.startsWith("pk_test_")
+const stripePromise = publicKey && /^pk_(test|live)_/.test(publicKey)
   ? loadStripe(publicKey).catch(() => null)
   : null;
 
@@ -55,7 +55,7 @@ export function PaymentForm(props: Props) {
         <fieldset disabled className="flex min-w-0 flex-col gap-4">{props.children}</fieldset>
         <AvailabilityNotice check={props.availability} details />
         <Link className="text-sm text-neon-pink underline" href="/cart">Return to cart</Link>
-        <p role="status" className="text-sm text-neon-white">Test payments are unavailable for this cart.</p>
+        <p role="status" className="text-sm text-neon-white">Payments are unavailable for this cart.</p>
       </div>
     );
   }
@@ -230,7 +230,7 @@ function PaymentDetails({ availability, onCompleted, storageKey, lines, amount, 
       const current = await requestPayment(id, "status");
       showState(current, id);
       if (outcome === "invalid" && current.state === "pending") {
-        setMessage("Payment or authentication failed. Check your details or try another test method.");
+        setMessage("Payment or authentication failed. Check your details or try another method.");
       }
     } catch {
       setMessage(uncertain);

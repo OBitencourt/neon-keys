@@ -1,9 +1,10 @@
 import { activeKeys, activeQueries, callbackSummary } from "./eneba-active-keys.mjs";
 import { createJiti } from "jiti";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { identity } from "./eneba-catalog-plan.mjs";
 import { MongoClient } from "mongodb";
 import { getStagingUri } from "./testDatabase.mjs";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
 import { pathToFileURL } from "node:url";
 
@@ -52,12 +53,12 @@ export const queries = Object.freeze({
     key: __type(name: "S_API_Key") { fields { name } }
     states: __type(name: "S_KeyState") { enumValues { name } }
   }`,
-  stock: `query Stock($after: String) {
-    S_stock(first: 25, after: $after) {
+  stock: `query Stock($after: String, $stockId: S_Uuid) {
+    S_stock(first: 25, after: $after, stockId: $stockId) {
       pageInfo { hasNextPage endCursor }
       edges { node {
-        id product { ${productFields} } price { amount currency }
-        unitsSold onHand onHold declaredStock status enabled hidden blocked
+        id product { ${productFields} releasedAt } price { amount currency }
+        unitsSold onHand onHold declaredStock status enabled hidden blocked wholesale countryPrices { country price { currency amount } }
       } }
     }
   }`,
@@ -232,6 +233,52 @@ export async function inspectDeclaredStatus(read) {
   };
 }
 
+// Sem acesso ao Atlas ou às unidades alojadas. Confirmar o candidato por ID após a paginação.
+export async function inspectPilot(read) {
+  const load = createJiti(import.meta.url, { tsconfigPaths: true, tryNative: false,
+    virtualModules: { "server-only": {} } });
+  const { verifyListing } = load("../src/lib/eneba/stock.ts");
+  const { platformFor } = load("../src/lib/eneba/catalogImport.ts");
+  const rows = await stockPages(read, "stock");
+  const disabled = rows.filter(a => a.enabled === false && ["DISABLED", "INACTIVE"].includes(a.status));
+  const empty = disabled.filter(a => a.onHand === 0 && a.onHold === 0 && a.declaredStock === null);
+  const callbacks = callbackSummary(await read("callbacks"));
+  const stats = { total: rows.length, disabled: disabled.length, empty: empty.length, callbacks };
+  stats.exclusions = {
+    blockedOrHidden: empty.filter(a => a.blocked !== false || a.hidden !== false).length,
+    wholesale: empty.filter(a => a.wholesale).length,
+    regionalPrices: empty.filter(a => a.countryPrices?.length).length,
+    belowBase: empty.filter(a => a.countryPrices?.some(p => p.price.amount < a.price.amount)).length,
+    otherCurrency: empty.filter(a => a.countryPrices?.some(p => p.price.currency !== "EUR")).length,
+    releaseUnknownOrFuture: empty.filter(a => !(Date.parse(a.product?.releasedAt) <= Date.now())).length,
+    unavailable: empty.filter(a => !a.product?.isSellable).length,
+    invalidGame: empty.filter(a => a.product?.type?.value?.toLowerCase() !== "game" || !platformFor(a.product.drm?.slug)).length,
+  };
+  const candidates = empty.filter(a => {
+    if (!a.product?.id || !a.product.name || !a.product.slug || !platformFor(a.product.drm?.slug) ||
+        rows.filter(row => row.product?.id === a.product.id).length !== 1) return false;
+    try {
+      verifyListing(a, { auctionId: a.id, productId: a.product.id,
+        identity: identity(a.product), referenceCents: a.price.amount }, true);
+      return true;
+    } catch (error) {
+      if (error.message !== "Unverified seller listing") throw error;
+      return false;
+    }
+  });
+  const preferred = a => a.product.regions.length === 1 && a.product.regions[0].code === "global";
+  candidates.sort((a,b) => Number(preferred(b)) - Number(preferred(a)) || a.unitsSold - b.unitsSold);
+  const selected = candidates[0];
+  if (!selected) return { ...stats, candidate: null };
+  const page = (await read("stock", { stockId: selected.id }))?.S_stock;
+  const row = page?.edges?.[0]?.node;
+  if (page?.pageInfo?.hasNextPage !== false || page.edges.length !== 1 ||
+      JSON.stringify(row) !== JSON.stringify(selected)) throw new Error("Unstable listing");
+  const { id, status, enabled, hidden, blocked, onHand, onHold, declaredStock, unitsSold } = row;
+  return { ...stats, candidate: { id, productId: row.product.id, name: row.product.name, status,
+    enabled, hidden, blocked, onHand, onHold, declaredStock, unitsSold, price: row.price, countryPrices: row.countryPrices } };
+}
+
 // Piloto local. Nunca consultar S_keys nem corpos de callbacks.
 export async function readSellerCatalog(report) {
   const env = localConfig();
@@ -278,8 +325,24 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const report = { oauth: false, complete: false };
   try {
     const mode = process.argv[2];
-    if (process.argv.length !== 3 || !["--check-config", "--probe", "--read-only", "--catalog-only", "--declared-status"].includes(mode)) throw new Error();
-    if (mode === "--declared-status") {
+    if (process.argv.length !== 3 || !["--check-config", "--probe", "--read-only", "--catalog-only", "--declared-status", "--pilot-candidate"].includes(mode)) throw new Error();
+    if (mode === "--pilot-candidate") {
+      const read = await authenticate(localConfig(), report);
+      report.oauth = true;
+      const { candidate, ...stats } = await inspectPilot(read);
+      Object.assign(report, stats);
+      report.candidate = null;
+      if (candidate) {
+        const directory = new URL("../.neon-keys-pilots/", import.meta.url);
+        mkdirSync(directory, { recursive: true });
+        const at = new Date().toISOString();
+        const filename = "eneba-before-" + at.replace(/:/g, "-") + ".json";
+        writeFileSync(new URL(filename, directory), JSON.stringify({ at, ...candidate }), { flag: "wx", mode: 0o600 });
+        report.snapshot = filename;
+        report.candidate = { ...candidate, id: undefined, productId: undefined, price: undefined, countryPrices: candidate.countryPrices.length };
+      }
+      report.complete = true;
+    } else if (mode === "--declared-status") {
       const read = await authenticate(localConfig(), report);
       report.oauth = true;
       const status = await inspectDeclaredStatus(read);

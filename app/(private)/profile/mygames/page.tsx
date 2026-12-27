@@ -31,7 +31,7 @@ export default async function MyGamesPage({ searchParams }: {
         </h1>
 
         <p className="mt-1 text-sm text-neon-gray lg:text-base">
-          Confirmed purchases · Test mode
+          Confirmed purchases{process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY?.startsWith("pk_test_") && " · Test mode"}
         </p>
       </header>
 

@@ -46,7 +46,7 @@ export interface Product {
   delivery: string;
 
   // Estoque
-  stock?: number;
+  quantityAvailable?: boolean;
   stockStatus?: ProductStockStatus;
 
   // Origem do produto

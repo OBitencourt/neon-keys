@@ -2,17 +2,17 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useCartStore } from "./cartContext";
-import { MAX_PRODUCTS, stockIssue } from "@/src/utils/availability";
+import { cartSignature, MAX_PRODUCTS, stockIssue } from "@/src/utils/availability";
 
-// Uma única leitura por conjunto de produtos. Quantidades são comparadas localmente.
+// Cada resposta só é válida para a composição e quantidades que foram consultadas.
 export function useAvailability() {
   const { items, hydrated, refreshProducts } = useCartStore();
-  const ids = items.map(({ product }) => product.id).sort().join(",");
+  const signature = cartSignature(items);
   const [revision, setRevision] = useState(0);
   const retry = useCallback(() => setRevision((value) => value + 1), []);
   const [result, setResult] = useState<{ key: string; failed: boolean; priceChanged?: boolean }>();
   const tooMany = items.length > MAX_PRODUCTS;
-  const key = !tooMany && hydrated && ids ? revision + ":" + ids : "";
+  const key = !tooMany && hydrated && signature ? revision + ":" + signature : "";
 
   useEffect(() => {
     if (!key) return;
@@ -21,16 +21,18 @@ export function useAvailability() {
     let active = true;
     async function check() {
       try {
+        const lines = useCartStore.getState().items;
         const response = await fetch("/api/cart/availability", {
           method: "POST", cache: "no-store", signal: controller.signal,
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ids: ids.split(",") }),
+          body: JSON.stringify({ ids: lines.map(i => i.product.id), quantities: lines.map(i => i.quantity) }),
         });
         if (!response.ok) throw new Error();
         const { products } = await response.json();
         if (!Array.isArray(products)) throw new Error();
         if (!active) return;
         const current = useCartStore.getState().items;
+        if (cartSignature(current) !== signature) return;
         const priceChanged = current.some(({ product }) =>
           products.some((row) => row.id === product.id && row.price !== product.price));
         refreshProducts(products);
@@ -49,7 +51,7 @@ export function useAvailability() {
       controller.abort();
       window.removeEventListener("focus", retry);
     };
-  }, [key, ids, retry, refreshProducts]);
+  }, [key, signature, retry, refreshProducts]);
 
   const loading = !hydrated || (!!key && result?.key !== key);
   const failed = !!key && result?.key === key && result.failed;

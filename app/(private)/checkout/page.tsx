@@ -33,7 +33,7 @@ export default function CheckoutPage() {
   if (completed) {
     return (
       <main className="min-h-screen bg-black p-8 text-center text-neon-white">
-        <p role="status">Payment confirmed. Your test keys are ready in My Games.</p>
+        <p role="status">Payment confirmed. Your keys are ready in My Games.</p>
         <Link className="mt-4 inline-block text-neon-pink" href="/profile/mygames">My Games</Link>
         <Link className="ml-4 text-sm" href="/shop">Start another purchase</Link>
       </main>
@@ -119,9 +119,9 @@ function CheckoutCart({ items, cartKey, onCompleted }: {
           CHECKOUT
         </h1>
 
-        <p className="mt-1 text-sm text-neon-gray">
+        {process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY?.startsWith("pk_test_") && <p className="mt-1 text-sm text-neon-gray">
           Test mode · Only synthetic keys are available.
-        </p>
+        </p>}
       </div>
 
       <div className="max-w-380 mx-auto grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_380px] gap-8 items-start">

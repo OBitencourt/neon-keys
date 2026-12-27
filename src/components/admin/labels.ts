@@ -44,6 +44,7 @@ const labels: Record<string, string> = {
   "Failed to fetch": "Falha na ligação. Verifique o estado antes de repetir.",
   "NetworkError when attempting to fetch resource.": "Erro de ligação ao servidor.",
   "Pending": "Por confirmar",
+  salePrice: "Preço de venda em falta",
 };
 
 export function label(value: string) {

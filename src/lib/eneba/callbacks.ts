@@ -2,6 +2,7 @@ import "server-only";
 import { z } from "zod";
 import type { ClientSession } from "mongoose";
 import { connectDB } from "@/src/lib/mongodb";
+import { productionSeller } from "./account";
 import { ProductModel } from "@/src/models/product";
 import { ProductKeyModel } from "@/src/models/productKey";
 import { InventoryReservationModel } from "@/src/models/inventoryReservation";
@@ -38,16 +39,21 @@ export function reservationDeadline(now: Date) {
   return end;
 }
 
-async function matchLines(auctions: z.infer<typeof auction>[], account: string, session: ClientSession, recovered: Set<string>) {
+async function matchLines(auctions: z.infer<typeof auction>[], account: string, session: ClientSession,
+  recovered: Set<string>, environment: "production" | "sandbox") {
   const lines: EnebaLine[] = [];
   for (const item of auctions) {
     const matches = await ProductModel.find({
-      source: "manual", type: "Game", "eneba.environment": "sandbox", "eneba.accountRef": account,
-      "eneba.auctionId": item.auctionId, "eneba.imported": { $ne: true },
-    }).select("_id status salePrice eneba.status eneba.syncEnabled").session(session).lean();
+      source: "manual", type: "Game", "eneba.environment": environment, "eneba.accountRef": account,
+      "eneba.auctionId": item.auctionId,
+    }).select("_id status salePrice eneba.status eneba.syncEnabled eneba.imported eneba.commercialApproved eneba.referenceCents").session(session).lean();
     const [p] = matches;
     if (matches.length !== 1 || p.status !== "active" || !p.eneba?.syncEnabled ||
-        p.eneba.status !== "published" || p.salePrice !== item.price.amount / 100) return [];
+        p.eneba.status !== "published") return [];
+    if (environment === "production") {
+      if (!p.eneba.imported || !p.eneba.commercialApproved || !Number.isSafeInteger(p.eneba.referenceCents) ||
+          p.eneba.referenceCents <= 0 || item.price.amount < p.eneba.referenceCents) return [];
+    } else if (p.eneba.imported || p.salePrice !== item.price.amount / 100) return [];
     const count = await ProductKeyModel.countDocuments({
       productId: p._id, status: "available", deliveredAt: null, reservationItemId: null,
     }).session(session);
@@ -62,11 +68,17 @@ async function matchLines(auctions: z.infer<typeof auction>[], account: string, 
 
 // O índice _id nativo serializa o pedido inicial e cada alias. Só guardar
 // identificadores, linhas e preço confirmado. As chaves ficam em ProductKey.
-export async function processCallback(body: Callback, account: string) {
+export async function processCallback(body: Callback, account: string, environment: "production" | "sandbox" = "sandbox") {
+  const seller = environment === "production" ? productionSeller() : null;
+  if (seller ? seller.accountRef !== account || process.env.ENEBA_PROD_CALLBACKS !== "true"
+    : process.env.VERCEL_ENV === "production" || process.env.ENEBA_ENV === "production") {
+    throw new Error("Invalid callback scope");
+  }
   const db = await connectDB();
+  if (seller && db.databaseName !== seller.database) throw new Error("Invalid callback database");
   await InventoryReservationModel.init();
   const entries = db.collection<Entry>("enebaorders");
-  const prefix = "sandbox:" + account + ":";
+  const prefix = environment + ":" + account + ":";
   const current = prefix + body.orderId.toLowerCase();
   const original = body.originalOrderId ? prefix + body.originalOrderId.toLowerCase() : undefined;
   const items = body.action === "RESERVE"
@@ -87,7 +99,7 @@ export async function processCallback(body: Callback, account: string) {
         source: "eneba", referenceId: { $in: [body.orderId, body.originalOrderId ?? body.orderId] },
       }).session(session);
       if (legacy) throw new Error("Legacy reservation requires reconciliation");
-      const lines = body.action === "RESERVE" ? await matchLines(items, account, session, recovered) : [];
+      const lines = body.action === "RESERVE" ? await matchLines(items, account, session, recovered, environment) : [];
       await entries.insertOne({ _id: root, root, lines, closed: !lines.length }, { session });
       if (current !== root) await entries.insertOne({ _id: current, root }, { session });
       const deadline = reservationDeadline(new Date());

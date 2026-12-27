@@ -1,6 +1,6 @@
 import "server-only";
 import { getDb } from "@/src/lib/mongodb";
-import { matchesSandbox } from "../eneba/account";
+import { canActivateImport, matchesSandbox } from "../eneba/account";
 
 export type Filters = Record<string, string | string[] | undefined>;
 export const pageSize = 25;
@@ -64,7 +64,8 @@ const stock = [
 
 type RecordRow = {
   _id: string; updatedAt?: Date; regionPreset?: string; excludedCountries?: string[]; name: string; platform: string; salePrice: number; image?: string;
-  status: string; region: string; includedCountries?: string[]; available: number; counts: { reserved?: number; delivered?: number };
+  status: string; region: string; includedCountries?: string[]; hasDescription?: boolean;
+  available: number; counts: { reserved?: number; delivered?: number };
   eneba?: { imported?: boolean; status?: string; syncEnabled?: boolean; accountRef?: string;
     reviewReasons?: string[]; commercialApproved?: boolean; regionCodes?: string[];
     stockSync?: { pending?: boolean; failures?: number };
@@ -76,18 +77,20 @@ export function presentProduct(p: RecordRow) {
   const e = p.eneba;
   const connected = e?.syncEnabled || e?.imported || e?.productId || e?.auctionId;
   const scoped = matchesSandbox(e ?? null, process.env.ENEBA_AUTH_ID);
+  const reasons = e?.reviewReasons?.length ? e.reviewReasons : ["verifyAssociation", "edition", "missingContent"];
+  const hasContent = p.hasDescription && p.image && p.salePrice > 0;
   return {
     id: String(p._id), name: p.name, platform: p.platform,
     region: p.region === "Custom" && p.includedCountries?.length ? p.includedCountries.join(", ") : p.region,
     image: p.image || "", price: p.salePrice, status: p.status,
     stock: p.available, reserved: p.counts.reserved ?? 0, delivered: p.counts.delivered ?? 0,
     environment: connected ? e?.environment ?? "Unverified" : "",
-    enebaStatus: connected ? (e?.imported ? "Imported" : e?.status ?? "pending") : "Off",
+    enebaStatus: connected ? (e?.imported && !e.syncEnabled ? "Imported" : e?.status ?? "pending") : "Off",
     imported: !!e?.imported,
-    canActivate: !e?.imported || (scoped && process.env.ENEBA_ENV === "sandbox" && process.env.VERCEL_ENV !== "production"),
+    canActivate: !e?.imported || canActivateImport(e),
     commercialApproved: !!e?.commercialApproved,
     reviewReasons: e?.imported && !e.commercialApproved ?
-      e.reviewReasons?.length ? e.reviewReasons : ["verifyAssociation", "edition", "missingContent"] : [],
+      reasons.filter(reason => reason !== "missingContent" || !hasContent) : [],
     originalRegions: e?.regionCodes ?? [],
     regionalRevision: e?.imported && e.reviewReasons?.includes("verifyRegion") && !e.commercialApproved &&
       p.status === "inactive" && p.regionPreset === "CUSTOM" && !p.includedCountries?.length &&
@@ -111,7 +114,8 @@ export function catalogPipeline(input: Filters, eneba = false) {
   const earlyStock = sort === "stock" || filter === "empty";
   return [
     { $match: eneba ? { $and: [match, linked] } : match },
-    { $project: { name: 1, platform: 1, salePrice: 1, region: 1, includedCountries: 1, excludedCountries: 1, regionPreset: 1, updatedAt: 1, status: 1, createdAt: 1, eneba: 1, image: 1 } },
+    { $project: { name: 1, platform: 1, salePrice: 1, region: 1, includedCountries: 1, excludedCountries: 1, regionPreset: 1, updatedAt: 1, status: 1, createdAt: 1, eneba: 1, image: 1,
+      hasDescription: { $ne: [{ $ifNull: ["$description", ""] }, ""] } } },
     ...(earlyStock ? stock : []),
     ...(filter === "empty" ? [{ $match: { available: 0 } }] : []),
     { $facet: {

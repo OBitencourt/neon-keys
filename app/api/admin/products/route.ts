@@ -44,6 +44,10 @@ export async function POST(request: NextRequest) {
   }
 
   const data = parsed.data;
+  if (data.eneba?.syncEnabled && (process.env.ENEBA_ENV === "production" || process.env.VERCEL_ENV === "production")) {
+    return NextResponse.json({ error: "Desmarque a sincronização. Em produção, associe apenas anúncios existentes." },
+      { status: 409 });
+  }
   const region = regionLabel(data);
 
   await connectDB();

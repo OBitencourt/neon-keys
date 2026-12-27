@@ -1,11 +1,12 @@
 import "server-only";
-import { matchesSandbox } from "./account";
+import { Types } from "mongoose";
+import { matchesSandbox, productionSeller } from "./account";
 
 import { connectDB } from "@/src/lib/mongodb";
 import { ProductModel } from "@/src/models/product";
 import { createHash } from "node:crypto";
 import { availableQuantities } from "@/src/lib/inventory/availability";
-import { sellerStock } from "./stock";
+import { readListing, sellerStock } from "./stock";
 import { inspectAuction, type AuctionReference } from "./reconcile";
 import { searchEnebaCatalog, type EnebaCatalogProduct } from "./searchCatalog";
 import { enebaGraphQL } from "@/src/lib/eneba/client";
@@ -42,6 +43,22 @@ export async function syncNewProductToEneba(
   productId: string,
   options: SyncOptions = {},
 ) {
+  // Em produção a interface só verifica associações. A declaração exige o operador local.
+  if (process.env.ENEBA_ENV === "production") {
+    const seller = productionSeller();
+    const db = await connectDB();
+    if (db.databaseName !== seller.database) throw new Error("Unexpected inventory database");
+    const record = await db.collection("products").findOne({
+      _id: new Types.ObjectId(productId), source: "manual", type: "Game",
+      "eneba.imported": true, "eneba.environment": "production", "eneba.accountRef": seller.accountRef,
+    });
+    if (!record) return { status: "needs_review", reason: "Associação comercial não encontrada." };
+    const remote = await readListing(record.eneba);
+    if (remote.declaredStock === null || !record.eneba.syncEnabled || record.eneba.status !== "published") {
+      return { status: "needs_review", reason: "Associação verificada. Declaração ou sincronização ainda pendente." };
+    }
+    return { status: "published" };
+  }
   if (process.env.ENEBA_ENV !== "sandbox" || process.env.VERCEL_ENV === "production") {
     throw new Error("Sandbox only");
   }

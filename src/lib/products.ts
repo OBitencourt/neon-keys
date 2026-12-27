@@ -67,7 +67,6 @@ function present(row: ProductRow, quantity: number): Product {
     delivery: "Instant Delivery",
 
     // Inventory
-    stock: quantity,
     stockStatus: quantity > 0 ? "in_stock" : "out_of_stock",
     // Product origin
     source: row.source ?? "supplier",
@@ -79,30 +78,31 @@ function getStockQuantities(products: ProductRow[]) {
   return availableQuantities(products.filter((row) => row.source === "manual").map((row) => row._id));
 }
 
-export async function getCartProducts(ids: string[]) {
+export async function getCartProducts(ids: string[], requested?: number[]) {
   await connectDB();
   const products: ProductRow[] = await ProductModel.find({
     _id: { $in: ids }, type: "Game", status: "active", source: "manual",
   }).select("name platform region source salePrice originalPrice image genre").lean();
   const quantities = await getStockQuantities(products);
   return products.map((row) => {
-    const { id, name, platform, region, image, price, originalPrice, stock, stockStatus, source } =
-      present(row, quantities.get(String(row._id)) ?? 0);
-    return { id, name, platform, region, image, price, originalPrice, stock, stockStatus, source };
+    const available = quantities.get(String(row._id)) ?? 0;
+    const { id, name, platform, region, image, price, originalPrice, stockStatus, source } = present(row, available);
+    const quantityAvailable = available >= (requested?.[ids.indexOf(id)] ?? 1);
+    return { id, name, platform, region, image, price, originalPrice, quantityAvailable, stockStatus, source };
   });
 }
 
 // Busca todos os produtos ativos.
-export async function getProducts(): Promise<Product[]> {
+export async function getProducts(view: "home" | "shop" = "home"): Promise<Product[]> {
   await connectDB();
 
   const products = (await ProductModel.find({
     type: "Game",
     status: "active",
   })
-    .select("name platform region source salePrice originalPrice image genre heroImage gallery " +
-      "description steamAppId allowedCountries excludedCountries rating reviewsCount")
-    .sort({ createdAt: -1 })
+    .select("name platform region source salePrice originalPrice image genre" +
+      (view === "home" ? " heroImage gallery description rating reviewsCount" : ""))
+    .sort({ createdAt: -1, _id: 1 })
     .lean()) as unknown as ProductRow[];
 
   if (!products.length) return [];

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useState } from "react";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { Product } from "@/src/types/product";
 import type { CartItem } from "@/src/types/cart";
@@ -15,11 +16,11 @@ interface CartState {
   setHydrated: () => void;
   openCart: () => void;
   closeCart: () => void;
-  addItem: (product: Product, quantity?: number, open?: boolean) => boolean;
+  addItem: (product: Product, quantity?: number, open?: boolean | null) => Promise<boolean>;
   refreshProducts: (products: Products) => void;
   completePurchase: (signature: string) => void;
   removeItem: (productId: string) => void;
-  updateQuantity: (productId: string, quantity: number) => void;
+  updateQuantity: (productId: string, quantity: number) => Promise<void>;
   clearCart: () => void;
 }
 
@@ -32,16 +33,31 @@ export const useCartStore = create<CartState>()(
       setHydrated: () => set({ hydrated: true }),
       openCart: () => set({ isOpen: true }),
       closeCart: () => set({ isOpen: false }),
-      addItem: (product, quantity = 1, open = true) => {
-        const { items } = get();
-        const previous = items.find((item) => item.product.id === product.id);
+      addItem: async (product, quantity = 1, open = true) => {
+        const previous = get().items.find((item) => item.product.id === product.id);
         const total = (previous?.quantity ?? 0) + quantity;
         if (!Number.isSafeInteger(total) || total < quantity) return false;
         if (!Number.isSafeInteger(quantity) || quantity < 1 || total > quantityLimit(product) ||
-            (!previous && items.length >= MAX_PRODUCTS)) return false;
-        const next = { product, quantity: total };
-        set({ items: previous ? items.map((item) => item === previous ? next : item) : [...items, next],
-          isOpen: open });
+            (!previous && get().items.length >= MAX_PRODUCTS)) return false;
+        // A página pode estar aberta desde antes de outra compra da última chave.
+        let fresh: Products[number] | undefined;
+        try {
+          const response = await fetch("/api/cart/availability", {
+            method: "POST", cache: "no-store", signal: AbortSignal.timeout(10000),
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ids: [product.id], quantities: [total] }),
+          });
+          if (!response.ok) return false;
+          fresh = (await response.json()).products[0];
+        } catch { return false; }
+        const { items } = get();
+        const current = items.find(item => item.product.id === product.id);
+        if (!fresh || fresh.id !== product.id || fresh.quantityAvailable !== true ||
+            fresh.stockStatus !== "in_stock" || fresh.source !== "manual" ||
+            current?.quantity !== previous?.quantity || (!current && items.length >= MAX_PRODUCTS)) return false;
+        const next = { product: { ...product, ...fresh, originalPrice: fresh.originalPrice }, quantity: total };
+        set({ items: current ? items.map((item) => item === current ? next : item) : [...items, next],
+          isOpen: open ?? get().isOpen });
         return true;
       },
       refreshProducts: (products) => set(({ items }) => ({
@@ -50,7 +66,7 @@ export const useCartStore = create<CartState>()(
           return {
             quantity,
             product: fresh ? { ...product, ...fresh, originalPrice: fresh.originalPrice }
-              : { ...product, stock: 0, stockStatus: "unknown" as const },
+              : { ...product, quantityAvailable: false, stockStatus: "unknown" as const },
           };
         }),
       })),
@@ -59,12 +75,20 @@ export const useCartStore = create<CartState>()(
       },
       removeItem: (id) =>
         set((state) => ({ items: state.items.filter((i) => i.product.id !== id) })),
-      updateQuantity: (id, quantity) => {
+      updateQuantity: async (id, quantity) => {
         const { items } = get();
         const line = items.find((item) => item.product.id === id);
         if (!line || !Number.isSafeInteger(quantity) || quantity < 1 ||
             (quantity > line.quantity && quantity > quantityLimit(line.product))) return;
-        set({ items: items.map((item) => item === line ? { ...item, quantity } : item) });
+        if (quantity > line.quantity) {
+          // Aumentar também é adicionar. Conservar a quantidade anterior em caso de falha.
+          const added = await get().addItem(line.product, quantity - line.quantity, null);
+          if (!added) set(state => ({
+            items: state.items.map(item => item === line ? { ...item, increaseFailed: true } : item),
+          }));
+          return;
+        }
+        set({ items: items.map((item) => item === line ? { product: item.product, quantity } : item) });
       },
       clearCart: () => set({ items: [] }),
     }),
@@ -99,10 +123,20 @@ export const useCartStore = create<CartState>()(
 
 export function usePurchase(product: Product) {
   const { items, hydrated, addItem } = useCartStore();
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  async function add(quantity = 1, open = true) {
+    if (busy) return false;
+    setBusy(true);
+    const success = await addItem(product, quantity, open);
+    setMessage(success ? "" : "Could not add this quantity. Check availability.");
+    setBusy(false);
+    return success;
+  }
   const existing = items.find((item) => item.product.id === product.id);
   const remaining = quantityLimit(product) - (existing?.quantity ?? 0);
   const full = !existing && items.length >= MAX_PRODUCTS;
-  return { addItem, full, remaining: full ? 0 : Math.max(remaining, 0), hydrated };
+  return { add, message, full, remaining: full ? 0 : Math.max(remaining, 0), hydrated: hydrated && !busy };
 }
 
 export function useCart() {

@@ -16,7 +16,9 @@ export function commercialIssues(mapping: Mapping, fields: UpdateProductInput) {
   if (!platformFor(mapping.drm) || platformFor(fields.platform) !== platformFor(mapping.drm)) {
     issues.push("verifyDrm");
   }
-  if (!fields.description.trim() || !fields.image || !fields.salePrice) issues.push("missingContent");
+  if (!fields.description.trim()) issues.push("description");
+  if (!fields.image.trim()) issues.push("image");
+  if (!fields.salePrice) issues.push("salePrice");
   const expected = regionFor(mapping.regionCodes ?? []);
   const allowed = resolveAllowedCountries(fields);
   if (validateRegion(fields) || (!expected && (fields.regionPreset === "GLOBAL" || allowed.length === ALL_COUNTRIES.length)) ||
@@ -24,8 +26,23 @@ export function commercialIssues(mapping: Mapping, fields: UpdateProductInput) {
         (allowed.length !== 1 || expected.includedCountries?.[0] !== allowed[0]))) {
     issues.push("verifyRegion", "activationCountries");
   }
-  if (mapping.commercialStatus !== "ACTIVE") issues.push("checkListing");
+  if (!["ACTIVE", "INACTIVE", "DISABLED"].includes(mapping.commercialStatus ?? "")) issues.push("checkListing");
   return issues;
+}
+
+const messages: Record<string, string> = {
+  description: "Preencha a descrição.",
+  image: "Indique o URL HTTPS da capa.",
+  salePrice: "Indique um preço de venda superior a zero.",
+  verifyAssociation: "Falta a referência do produto, anúncio ou conta Eneba.",
+  verifyDrm: "A plataforma não corresponde ao DRM do anúncio.",
+  verifyRegion: "Confirme a região e selecione os países de ativação compatíveis.",
+  activationCountries: "Verifique os países de ativação.",
+  checkListing: "O estado do anúncio Eneba não permite a aprovação.",
+};
+
+export function reviewMessage(issues: string[]) {
+  return issues.filter(i => i !== "activationCountries").map(i => messages[i]).join(" ");
 }
 
 export function unchangedIdentity(product: RegionInput & { name: string; platform: string },

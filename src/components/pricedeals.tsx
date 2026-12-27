@@ -33,7 +33,7 @@ export default function PriceDeals({
   maxPrice,
   minPrice = 0,
   title,
-  limit,
+  limit = 12,
   products
 }: PriceDealsProps) {
   const isMobile = useIsMobile();

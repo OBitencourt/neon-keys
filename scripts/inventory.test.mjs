@@ -411,6 +411,7 @@ test("cron bloqueia staging e pedidos não autorizados, comunica falhas parciais
   const env = { VERCEL_ENV: "preview", CRON_SECRET: randomUUID() };
   let calls = 0;
   const { GET } = route("../app/api/cron/inventory/expire/route.ts", env, {
+    "@/src/lib/eneba/stockQueue": { processStockQueue: () => assert.fail() },
     "@/src/lib/payments/paymentIntent": { reconcilePaymentBatch: async () => ({ scanned: 0, failed: 0 }) },
     "@/src/lib/inventory/reservations": {
       recoverExpiredReservations: async () => ({ scanned: 1, failed: calls++ }),
@@ -511,7 +512,7 @@ function paymentFixture() {
     "@/src/models/order": { OrderModel },
     "@/src/lib/inventory/reservations": inventory,
     "./orders": orderService,
-    "./stripe": { testStripe: () => sdk },
+    "./stripe": { paymentStripe: () => sdk, livePayments: () => false },
   });
   async function send(body = start, user = person) {
     const { POST } = route("../app/api/checkout/payment-intent/route.ts", {}, {
@@ -534,7 +535,7 @@ function paymentFixture() {
   }
   const action = (action) => send({ attemptId: start.attemptId, action });
   const { POST: webhook } = route("../app/api/stripe/webhook/route.ts", env, {
-    "@/src/lib/payments/stripe": { testStripe: () => sdk },
+    "@/src/lib/payments/stripe": { paymentStripe: () => sdk, livePayments: () => false },
     "@/src/lib/payments/paymentIntent": payments,
   });
   async function notify(type, object = [...intents.values()][0], overrides = {}) {
@@ -785,7 +786,7 @@ test("se o pagamento vencer a corrida de cancelamento, conserva todo o stock", a
 
 test("configuração Stripe recusa chaves ausentes ou live antes de instanciar o SDK", () => {
   const env = {};
-  const { testStripe } = route("../src/lib/payments/stripe.ts", env, {
+  const { paymentStripe: testStripe } = route("../src/lib/payments/stripe.ts", env, {
     "server-only": {}, stripe: { default: class FakeStripe {} },
   });
   assert.throws(testStripe, /test configuration/);
@@ -794,8 +795,31 @@ test("configuração Stripe recusa chaves ausentes ou live antes de instanciar o
   assert.throws(testStripe, /test configuration/);
   env.STRIPE_SECRET_KEY = "sk_test_" + randomUUID();
   assert.doesNotThrow(testStripe);
+  env.VERCEL_ENV = "production";
+  assert.throws(testStripe, /commercial inventory/);
+  delete env.VERCEL_ENV;
   env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY = "pk_live_" + randomUUID();
   assert.throws(testStripe, /test configuration/);
+});
+
+test("Stripe Live exige ativação, Vercel Production, Atlas segregado e segredos exclusivos", () => {
+  const env = {
+    VERCEL: "1", VERCEL_ENV: "production", STRIPE_LIVE_ENABLED: "true",
+    STRIPE_LIVE_SECRET_KEY: "sk_live_" + randomUUID(), STRIPE_LIVE_WEBHOOK_SECRET: "whsec_" + randomUUID(),
+    NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: "pk_live_" + randomUUID(),
+    MONGODB_URI: "mongodb+srv://example.mongodb.net/shop", PRODUCTION_DATABASE: "shop",
+    PRODUCTION_ATLAS_HOST: "example.mongodb.net",
+  };
+  const configured = settings => route("../src/lib/payments/stripe.ts", settings, {
+    "server-only": {}, stripe: { default: class FakeStripe {} },
+  }).paymentStripe;
+  assert.doesNotThrow(configured(env));
+  for (const change of [{ VERCEL: undefined }, { VERCEL_ENV: "preview" }, { STRIPE_LIVE_ENABLED: undefined },
+    { STRIPE_LIVE_WEBHOOK_SECRET: "" }, { STRIPE_SECRET_KEY: "test" }, { PRODUCTION_ATLAS_HOST: "other" },
+    { NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: "pk_test_example" },
+    { PRODUCTION_DATABASE: "neonkeys-staging", MONGODB_URI: "mongodb+srv://example.mongodb.net/neonkeys-staging" }]) {
+    assert.throws(configured({ ...env, ...change }));
+  }
 });
 
 test("schema Mongoose aceita encomenda própria sem chaves nem fornecedor e declara índices únicos", async () => {
@@ -1359,13 +1383,13 @@ const availability = load("../src/utils/availability.ts");
 const catalog = load("../src/lib/products.ts");
 const { POST: checkStock } = load("../app/api/cart/availability/route.ts");
 const { useCartStore: cart } = load("../src/context/cartContext.ts");
-const { shopOptions, shopResults, initialFilters } = load("../src/utils/shopfilters.ts");
+const { shopOptions, shopResults, shopPage, initialFilters } = load("../src/utils/shopfilters.ts");
 const { safeRedirect } = load("../src/utils/redirect.ts");
 const { getDiscountPercent } = load("../src/utils/priceFunctions.ts");
 
-function checkCart(ids) {
+function checkCart(ids, quantities) {
   return checkStock(new Request("https://example.invalid/api/cart/availability", {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ids }),
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ids, quantities }),
   }));
 }
 
@@ -1376,7 +1400,8 @@ test("catálogo mantém jogos ativos esgotados e conta só chaves que a reserva 
   keys.push({ ...syntheticKey(id, 3), deliveredAt: new Date() });
   keys.push({ ...syntheticKey(id, 4), reservationItemId: "occupied" });
   const [game] = await catalog.getProducts();
-  assert.equal(availability.stockLabel(game), "1 in stock");
+  assert.equal(availability.stockLabel(game), "");
+  assert(!Object.hasOwn(game, "stock"));
   keys[0].status = "reserved";
   const [empty] = await catalog.getProducts();
   assert.equal(availability.stockLabel(empty), "Out of stock");
@@ -1385,24 +1410,53 @@ test("catálogo mantém jogos ativos esgotados e conta só chaves que a reserva 
   assert.deepEqual(await catalog.getProducts(), []);
 });
 
-test("carrinho impede adição sem stock, quantidades inválidas, excesso e duplicações", async () => {
+function cartApi(t) {
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "/api/cart/availability");
+    const { ids, quantities } = JSON.parse(options.body);
+    return checkCart(ids, quantities);
+  });
+}
+
+test("carrinho impede adição sem stock, quantidades inválidas, excesso e duplicações", async t => {
+  cartApi(t);
   paymentFixture();
   const [game] = await catalog.getProducts();
   const { addItem, updateQuantity, clearCart } = cart.getState();
   clearCart();
-  for (const row of [{ stock: 0 }, { stock: undefined }, { stockStatus: "out_of_stock" }, { source: "supplier" }]) {
-    assert.equal(addItem({ ...game, ...row }), false);
+  for (const row of [{ stockStatus: "unknown" }, { stockStatus: "out_of_stock" }, { source: "supplier" }]) {
+    assert.equal(await addItem({ ...game, ...row }), false);
   }
-  for (const quantity of [-1, 0, 0.5, 2, NaN, Infinity]) assert.equal(addItem(game, quantity), false);
-  assert.equal(addItem(game), true);
-  assert.equal(addItem(game), false);
-  for (const quantity of [0, -1, 1.5, 2, NaN]) updateQuantity(game.id, quantity);
+  for (const quantity of [-1, 0, 0.5, 2, NaN, Infinity]) assert.equal(await addItem(game, quantity), false);
+  keys[0].status = "reserved";
+  assert.equal(await addItem(game), false);
+  keys[0].status = "available";
+  assert.equal(await addItem(game), true);
+  assert.equal(await addItem(game), false);
+  for (const quantity of [0, -1, 1.5, 2, 11, NaN]) await updateQuantity(game.id, quantity);
+  assert.equal(cart.getState().items[0].increaseFailed, true);
   assert.equal(cart.getState().items[0].quantity, 1);
-  assert.equal(addItem({ ...game, stock: 20 }, 9), true);
-  assert.equal(addItem({ ...game, stock: 20 }), false);
+  for (let i = 2; i < 12; i++) keys.push(syntheticKey(game.id, i));
+  assert.equal(await addItem(game, 9), true);
+  assert.equal(await addItem(game), false);
   assert.equal(cart.getState().items.length, 1);
   assert.equal(cart.getState().items[0].quantity, 10);
   assert.equal(reservations.length, 0);
+});
+
+test("duas adições em simultâneo não duplicam uma unidade e falha da consulta bloqueia a compra", async t => {
+  paymentFixture();
+  const [game] = await catalog.getProducts();
+  const { clearCart, addItem } = cart.getState();
+  clearCart();
+  cartApi(t);
+  const outcomes = await Promise.all([addItem(game), addItem(game)]);
+  assert.equal(outcomes.filter(Boolean).length, 1);
+  assert.equal(cart.getState().items[0].quantity, 1);
+  clearCart();
+  t.mock.method(ProductKeyModel, "aggregate", async () => { throw new Error("unavailable"); });
+  assert.equal(await addItem(game), false);
+  assert.equal(cart.getState().items.length, 0);
 });
 
 test("validação em lote é privada, não devolve chaves e rejeita identificadores inválidos", async (t) => {
@@ -1418,19 +1472,22 @@ test("validação em lote é privada, não devolve chaves e rejeita identificado
   assert.equal(response.status, 200);
   assert.match(response.headers.get("cache-control"), /no-store/);
   const body = await response.json();
-  assert.deepEqual(body.products.map((item) => item.stock), [1, 2]);
+  assert.deepEqual(body.products.map((item) => item.quantityAvailable), [true, true]);
+  assert(body.products.every(p => !Object.hasOwn(p, "stock")));
+  for (const values of [[1], [1, 11], [1, 0], [1, 2.5]]) assert.equal((await checkCart(ids, values)).status, 400);
   assert.doesNotMatch(JSON.stringify(body), /fingerprint|encryptedKey|reservation|synthetic-/);
   assert.equal(find.mock.callCount(), 1);
   assert.equal(count.mock.callCount(), 1);
   assert.equal(reservations.length, 0);
 });
 
-test("produto esgota ou é desativado depois da adição sem remover a linha", async () => {
+test("produto esgota ou é desativado depois da adição sem remover a linha", async t => {
+  cartApi(t);
   paymentFixture();
   const [game] = await catalog.getProducts();
   const { clearCart, addItem, refreshProducts, removeItem } = cart.getState();
   clearCart();
-  addItem(game);
+  await addItem(game);
   keys[0].status = "reserved";
   refreshProducts((await (await checkCart([game.id])).json()).products);
   assert.match(availability.stockIssue(cart.getState().items[0]), /Out of stock/);
@@ -1442,26 +1499,28 @@ test("produto esgota ou é desativado depois da adição sem remover a linha", a
   assert.equal(cart.getState().items.length, 0);
 });
 
-test("revalidação identifica todas as faltas, atualiza preços e permite redução explícita", async () => {
+test("revalidação identifica todas as faltas, atualiza preços e permite redução explícita", async t => {
+  cartApi(t);
   const { addProduct } = paymentFixture();
   addProduct();
   products[1].name = "Second";
   const games = await catalog.getProducts();
   const { clearCart, addItem, refreshProducts, updateQuantity } = cart.getState();
   clearCart();
-  addItem(games[0]);
-  addItem(games[1], 2);
+  await addItem(games[0]);
+  await addItem(games[1], 2);
   products.shift();
   products[0].salePrice = 8.19;
   keys.pop();
-  refreshProducts((await (await checkCart(games.map((game) => game.id))).json()).products);
+  refreshProducts((await (await checkCart(games.map((game) => game.id), [1, 2])).json()).products);
   const [first, second] = cart.getState().items;
   assert.equal(first.product.name, "Synthetic");
   assert.match(availability.stockIssue(first), /unavailable/);
   assert.equal(second.product.name, "Second");
   assert.equal(second.product.price, 8.19);
-  assert.equal(availability.stockIssue(second), "Only 1 unit available. You requested 2.");
+  assert.equal(availability.stockIssue(second), "Insufficient stock. Reduce the quantity.");
   updateQuantity(second.product.id, 1);
+  refreshProducts((await (await checkCart([second.product.id], [1])).json()).products);
   assert.equal(availability.stockIssue(cart.getState().items[1]), "");
 });
 
@@ -1469,19 +1528,19 @@ test("stock muda depois da validação e antes de reservar, sem cobrança nem en
   const { send, start, addProduct, calls } = paymentFixture();
   addProduct();
   const ids = start.items.map(({ productId }) => productId);
-  assert.deepEqual((await (await checkCart(ids)).json()).products.map((p) => p.stock), [1, 2]);
+  assert.deepEqual((await (await checkCart(ids, [1, 2])).json()).products.map(p => p.quantityAvailable), [true, true]);
   keys[2].status = "reserved";
   const result = await send();
   assert.equal(result.status, 409);
   assert.equal(result.body.noOrder, true);
   assert.equal(calls.length + reservations.length + orders.length, 0);
-  assert.deepEqual((await (await checkCart(ids)).json()).products.map((p) => p.stock), [1, 1]);
+  assert.deepEqual((await (await checkCart(ids, [1, 2])).json()).products.map(p => p.quantityAvailable), [true, false]);
 });
 
 test("duas contas veem a última chave e apenas a primeira conclui a reserva", async (t) => {
   const { start, send, paymentIntents, calls } = paymentFixture();
   const snapshots = await Promise.all([checkCart([input.productId]), checkCart([input.productId])]);
-  for (const snapshot of snapshots) assert.equal((await snapshot.json()).products[0].stock, 1);
+  for (const snapshot of snapshots) assert.equal((await snapshot.json()).products[0].quantityAvailable, true);
   const reserved = Promise.withResolvers();
   const resume = Promise.withResolvers();
   const create = paymentIntents.create;
@@ -1516,17 +1575,27 @@ test("falha da consulta devolve 503 sem expor o erro nem modificar o inventário
   assert.equal(keys[0].status, "available");
 });
 
-test("limpeza pós-compra só afeta o carrinho correspondente", async () => {
+test("limpeza pós-compra só afeta o carrinho correspondente", async t => {
+  cartApi(t);
   paymentFixture();
   const [game] = await catalog.getProducts();
   const { clearCart, addItem, completePurchase } = cart.getState();
   clearCart();
-  addItem(game);
+  await addItem(game);
   const signature = availability.cartSignature(cart.getState().items);
   completePurchase(signature + "other");
   assert.equal(cart.getState().items.length, 1);
   completePurchase(signature);
   assert.equal(cart.getState().items.length, 0);
+});
+
+test("paginação da Shop mantém a ordem e não perde nem repete produtos", () => {
+  const products = Array.from({ length: 341 }, (_, id) => ({ id }));
+  const { pages } = shopPage(products, 1);
+  assert.equal(pages, 15);
+  assert.deepEqual(Array.from({ length: pages }, (_, i) => shopPage(products, i + 1).rows).flat(), products);
+  assert.equal(shopPage(products.slice(0, 1), 15).current, 1);
+  assert.deepEqual(shopPage([], 1).rows, []);
 });
 
 test("Shop combina pesquisa e filtros com contagens reais, preço máximo e ordenação", () => {
@@ -1660,6 +1729,7 @@ function sellerFixture() {
     "@/src/lib/inventory/availability": load("../src/lib/inventory/availability.ts"),
     "@/src/utils/regionNormalizer": load("../src/utils/regionNormalizer.ts"),
     "./account": sellerAccount,
+    "../../../scripts/eneba-catalog-plan.mjs": { identity: () => assert.fail() },
     "./searchCatalog": { searchEnebaCatalog: () => [remote] },
   };
   for (const name of ["stock", "reconcile", "createAuction", "syncNewProduct"]) {
@@ -1803,7 +1873,7 @@ test("consulta falhada, anúncio existente ou outra associação local impedem a
 test("cliente Eneba só repete queries em 401 e recusa redirecionamentos", async () => {
   const env = { ENEBA_ENV: "sandbox", ENEBA_AUTH_ID: randomUUID(), ENEBA_AUTH_SECRET: randomUUID() };
   let requests = 0;
-  const { enebaGraphQL } = route("../src/lib/eneba/client.ts", env, { "server-only": {} }, {
+  const { enebaGraphQL } = route("../src/lib/eneba/client.ts", env, { "server-only": {}, "./account": sellerAccount }, {
     AbortSignal, URLSearchParams,
     fetch: async (url, options) => {
       assert.equal(new URL(url).hostname, "api-sandbox.eneba.com");
@@ -1886,6 +1956,198 @@ function callbackFixture() {
     callbacks.processCallback(callbacks.callbackSchema.parse({ action, orderId, originalOrderId, auctions }), sandboxSeller.accountRef);
   return { send, id, market };
 }
+
+function productionFixture() {
+  const env = {
+    ENEBA_ENV: "production", VERCEL_ENV: "production", ENEBA_PROD_ENABLED: "true",
+    ENEBA_PROD_DATABASE: "commercial", ENEBA_PROD_ATLAS_HOST: "sample.mongodb.net",
+    MONGODB_URI: "mongodb+srv://sample.mongodb.net/commercial",
+    ENEBA_PROD_AUTH_ID: randomUUID(), ENEBA_PROD_AUTH_SECRET: randomUUID(),
+    ENEBA_PROD_CALLBACK_TOKEN: randomUUID(), ENEBA_PROD_CALLBACKS: "true",
+    ENEBA_PROD_CALLBACK_URL: "https://example.invalid/api/eneba/declared-stock",
+  };
+  const account = route("../src/lib/eneba/account.ts", env, {});
+  return { env, account, seller: account.productionSeller() };
+}
+
+test("Production exige configuração explícita, conta, cluster e base isolados", () => {
+  const { env, account, seller } = productionFixture();
+  for (const change of [{ VERCEL_ENV: "preview" }, { ENEBA_PROD_ENABLED: "" },
+    { ENEBA_AUTH_ID: "sandbox" }, { ENEBA_PROD_ATLAS_HOST: "other.mongodb.net" },
+    { MONGODB_URI: "mongodb+srv://sample.mongodb.net/neonkeys-staging", ENEBA_PROD_DATABASE: "neonkeys-staging" }]) {
+    assert.throws(() => account.productionSeller({ ...env, ...change }));
+  }
+  const link = { ...seller, productId: randomUUID(), auctionId: randomUUID() };
+  assert.equal(account.canActivateImport(link), true);
+  assert.equal(account.canActivateImport({ ...link, auctionId: "demo-example" }), false);
+  assert.equal(account.canActivateImport({ ...link, accountRef: "foreign" }), false);
+});
+
+test("callback Production verifica o anúncio do vendedor, independentemente do preço local", async () => {
+  const { env, account, seller } = productionFixture();
+  const game = { _id: new ObjectId(input.productId), source: "manual", type: "Game", status: "active",
+    salePrice: 42, eneba: { ...seller, imported: true, commercialApproved: true, referenceCents: 1300,
+      auctionId: randomUUID(), status: "published", syncEnabled: true } };
+  products.push(game);
+  const db = { ...fakeDb, databaseName: "neonkeys-staging" };
+  const service = route("../src/lib/eneba/callbacks.ts", env, {
+    "server-only": {}, "./account": account, "@/src/lib/mongodb": { connectDB: () => db },
+    "@/src/models/product": { ProductModel }, "@/src/models/productKey": { ProductKeyModel },
+    "@/src/models/inventoryReservation": { InventoryReservationModel },
+    "@/src/lib/inventory/reservations": inventory,
+  });
+  const { POST } = route("../app/api/eneba/declared-stock/route.ts", env, {
+    "@/src/lib/eneba/account": account, "next/server": { NextResponse: Response },
+    "@/src/lib/eneba/callbacks": service,
+  });
+  const send = (amount, token = env.ENEBA_PROD_CALLBACK_TOKEN) => POST(new Request(env.ENEBA_PROD_CALLBACK_URL, {
+    method: "POST", headers: { authorization: "Bearer " + token },
+    body: JSON.stringify({ action: "RESERVE", orderId: randomUUID(), auctions: [{
+      auctionId: game.eneba.auctionId, keyCount: 1, price: { amount, currency: "EUR" },
+    }] }),
+  }));
+  assert.equal((await send(1300, randomUUID())).status, 401);
+  assert.equal((await send(1300)).status, 503);
+  assert.equal(receipts.length, 0);
+  db.databaseName = seller.database;
+  assert.equal((await (await send(1299)).json()).success, false);
+  assert.equal((await (await send(1300)).json()).success, true);
+  assert(receipts.every(r => r._id.startsWith("production:" + seller.accountRef + ":")));
+});
+
+test("cron Eneba só executa a fila com autenticação e opção explícita", async () => {
+  const { env } = productionFixture();
+  env.CRON_SECRET = randomUUID();
+  env.ENEBA_PROD_CRON = "true";
+  let calls = 0;
+  const { GET } = route("../app/api/cron/inventory/expire/route.ts", env, {
+    "@/src/lib/payments/paymentIntent": { reconcilePaymentBatch: async () => ({ failed: 0 }) },
+    "@/src/lib/inventory/reservations": { recoverExpiredReservations: async () => ({ failed: 0 }) },
+    "@/src/lib/eneba/stockQueue": { processStockQueue: () => ({ failed: calls++ }) },
+  });
+  const url = "https://example.invalid/";
+  const request = new Request(url, { headers: { authorization: "Bearer " + env.CRON_SECRET } });
+  assert.equal((await GET(new Request(url))).status, 401);
+  assert.equal((await GET(request)).status, 200);
+  assert.equal((await GET(request)).status, 503);
+  assert.equal(calls, 2);
+});
+
+test("Preview permite apenas a consulta fixa de administrador e não expõe o token nem respostas externas", async () => {
+  const env = { VERCEL: "1", VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "testes", ENEBA_ENV: "sandbox" };
+  const origin = "https://example.invalid";
+  const request = new Request(origin, { method: "POST", headers: { origin } });
+  let admin = false;
+  let calls = 0;
+  let response;
+  const { POST } = route("../app/api/admin/eneba/test/route.ts", env, {
+    "next/server": { NextResponse: Response },
+    "@/src/lib/admin/acess": { getAdminAccess: () => ({ isAdmin: admin }) },
+    "@/src/lib/eneba/client": {},
+  }, { AbortSignal, fetch: async (url, options) => {
+    calls++;
+    assert.equal(url, "https://api.eneba.com/");
+    assert.equal(options.redirect, "error");
+    assert.match(JSON.parse(options.body).query, /^query PreviewAccess \{ S_stock\(first: 1\)/);
+    assert.equal(options.headers.Authorization, "Bearer " + env.ENEBA_PREVIEW_PROBE_TOKEN);
+    return response;
+  } });
+  assert.equal((await POST(request)).status, 404);
+  env.ENEBA_PREVIEW_PROBE_TOKEN = randomUUID();
+  assert.equal((await POST(request)).status, 403);
+  admin = true;
+  assert.equal((await POST(new Request(origin))).status, 403);
+  env.VERCEL_ENV = "production";
+  assert.equal((await POST(request)).status, 404);
+  env.VERCEL_ENV = "preview";
+  assert.equal(calls, 0);
+  for (const [status, message, outcome] of [[401, "unauthorized", "inconclusive"],
+    [403, "IP address is not allowed", "ip-denied"], [200, "forbidden", "inconclusive"]]) {
+    response = Response.json({ errors: [{ message }], private: env.ENEBA_PREVIEW_PROBE_TOKEN }, { status });
+    assert.deepEqual(await (await POST(request)).json(), { http: status, outcome });
+  }
+  response = Response.json({ data: { S_stock: { pageInfo: { hasNextPage: false } } } });
+  assert.deepEqual(await (await POST(request)).json(), { http: 200, outcome: "ok" });
+});
+
+test("piloto comercial verifica a identidade e recusa anúncio ativo, retenções e pré-vendas", () => {
+  const { verifyListing } = load("../src/lib/eneba/stock.ts");
+  const product = { id: randomUUID(), name: "Sample", isSellable: true, releasedAt: "2001-01-01",
+    type: { value: "GAME" }, drm: { slug: "steam" }, regions: [{ code: "global" }] };
+  const a = { id: randomUUID(), product, price: { amount: 1099, currency: "EUR" },
+    enabled: false, blocked: false, hidden: false, status: "INACTIVE", countryPrices: [], onHand: 0, onHold: 0 };
+  const link = { auctionId: a.id, productId: product.id, referenceCents: 1099,
+    identity: JSON.stringify(["sample", "steam", "GAME", ["global"]]) };
+  assert.doesNotThrow(() => verifyListing(a, link, true));
+  for (const [amount, currency, valid] of [[1100, "EUR", true], [1099, "EUR", true],
+    [1098, "EUR", false], [1100, "USD", false]]) {
+    const listing = { ...a, countryPrices: [{ country: "PT", price: { amount, currency } }] };
+    if (valid) assert.doesNotThrow(() => verifyListing(listing, link, true));
+    else assert.throws(() => verifyListing(listing, link, true));
+  }
+  for (const change of [{ enabled: true }, { status: "ACTIVE" }, { onHand: 1 }, { onHold: 1 },
+    { blocked: true }, { id: randomUUID() }, { wholesale: true }, { countryPrices: [{}] },
+    { product: { ...product, name: "Other" } }, { product: { ...product, releasedAt: "2999-01-01" } }]) {
+    assert.throws(() => verifyListing({ ...a, ...change }, link, true));
+  }
+});
+
+test("declaração manual começa a zero, recupera resposta perdida e permite reversão sem duplicação", async () => {
+  const { env, account, seller } = productionFixture();
+  const id = randomUUID();
+  env.ENEBA_PROD_AUCTION_ID = id;
+  const doc = { _id: "local", type: "Game", source: "manual", updatedAt: new Date(), status: "inactive",
+    eneba: { ...seller, auctionId: id, productId: randomUUID(), imported: true, commercialApproved: true,
+      syncEnabled: false, status: "unpublished" } };
+  let reserved = true;
+  const store = {
+    find: filter => ({ limit: () => ({ toArray: () => sift(filter)(doc) ? [structuredClone(doc)] : [] }) }),
+    countDocuments: () => 1,
+    updateOne(filter, change) {
+      if (!sift(filter)(doc)) return { matchedCount: 0 };
+      for (const [k,v] of Object.entries(change.$set)) {
+        if (k === "updatedAt") doc.updatedAt = v;
+        else doc.eneba[k.slice(6)] = v;
+      }
+      if (change.$unset) delete doc.eneba.declarationIntent;
+      return { matchedCount: 1 };
+    },
+  };
+  const db = { databaseName: seller.database, collection: name => name === "products" ? store :
+    { findOne: () => reserved } };
+  const writes = [];
+  let declaredStock = null;
+  const service = route("../src/lib/eneba/declaration.ts", env, {
+    "server-only": {}, "./account": account, "@/src/lib/mongodb": { getDb: () => db },
+    "./client": { enebaGraphQL: async () => ({ P_apiCallbacks: ["RESERVATION", "PROVISION", "CANCELLATION"]
+      .map(t => ({ type: "DECLARED_STOCK_" + t, url: env.ENEBA_PROD_CALLBACK_URL })) }) },
+    "./registerCallback": {}, "./stock": { readListing: async () => ({ declaredStock }) },
+    "./stockQueue": { writeDeclaration: async (target, value) => {
+      assert.equal(target, id);
+      writes.push(value);
+      if (writes.length > 1) declaredStock = value;
+      throw new Error("timeout");
+    } },
+  });
+  const run = op => { env.ENEBA_PROD_OPERATION = op; return service.manageDeclaration(op, id); };
+  await assert.rejects(run("zero"), /reservations/);
+  assert.equal(writes.length, 0);
+  reserved = false;
+  await assert.rejects(run("zero"), /timeout/);
+  await assert.rejects(run("zero"), /Unexpected/);
+  assert.deepEqual(writes, [0]);
+  declaredStock = 0;
+  assert.equal((await run("reconcile")).declaredStock, 0);
+  assert.equal(doc.eneba.syncEnabled, false);
+  assert.equal((await run("rollback")).declaredStock, null);
+  assert.deepEqual(writes, [0, null]);
+  assert.equal(doc.eneba.status, "unpublished");
+  assert.equal((await run("zero")).declaredStock, 0);
+  assert.equal((await run("link")).linked, true);
+  assert.equal(doc.eneba.syncEnabled, true);
+  assert.equal(doc.status, "inactive");
+  await assert.rejects(run("rollback"), /without sync/);
+});
 
 test("Eneba usa três dias úteis UTC, sem renovar a reserva", () => {
   assert.equal(callbacks.reservationDeadline(new Date("2026-12-18T18:11:10Z")).toISOString(), "2026-12-23T18:11:10.000Z");

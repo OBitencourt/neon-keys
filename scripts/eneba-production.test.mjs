@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { checkConfig, classifyDenial, inspectDeclaredStatus, inspectSeller, queries } from "./diagnose-eneba-production.mjs";
+import { checkConfig, classifyDenial, inspectDeclaredStatus, inspectPilot, inspectSeller, queries } from "./diagnose-eneba-production.mjs";
 import { planCatalog } from "./eneba-catalog-plan.mjs";
 
 function listing() {
@@ -13,6 +13,26 @@ function listing() {
     price: { amount: 1500, currency: "EUR" },
   };
 }
+
+test("piloto lê só anúncios e tipos de callback, recusa retenções e confirma por ID", async () => {
+  const sample = listing();
+  const item = { ...sample, enabled: false, status: "INACTIVE", blocked: false, hidden: false,
+    wholesale: false, onHand: 0, onHold: 0, countryPrices: [{ country: "PT", price: sample.price }],
+    product: { ...sample.product, isSellable: true, releasedAt: "2001-01-01" } };
+  const run = (rows, latest = item) => inspectPilot(async (operation, args) => {
+    if (operation === "callbacks") return { P_apiCallbacks: [] };
+    assert.equal(operation, "stock");
+    if (args.stockId) assert.equal(args.stockId, item.id);
+    return { S_stock: { edges: (args.stockId ? [latest] : rows).map(node => ({ node })),
+      pageInfo: { hasNextPage: false } } };
+  });
+  assert.equal((await run([item])).candidate.id, item.id);
+  for (const change of [{ onHold: 1 }, { enabled: true }, { declaredStock: 0 }, { onHand: 1 }]) {
+    assert.equal((await run([{ ...item, ...change }])).candidate, null);
+  }
+  assert.equal((await run([item, { ...item, id: "another" }])).candidate, null);
+  await assert.rejects(run([item], { ...item, enabled: true }), /Unstable listing/);
+});
 
 test("configuração recusa ambiente comercial na app, mistura de credenciais e endpoints divergentes", () => {
   const checks = checkConfig({

@@ -1,8 +1,10 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { recoverExpiredReservations } from "@/src/lib/inventory/reservations";
 import { reconcilePaymentBatch } from "@/src/lib/payments/paymentIntent";
+import { processStockQueue } from "@/src/lib/eneba/stockQueue";
 
 export const runtime = "nodejs";
+export const maxDuration = 300;
 
 function digest(value: string) {
   return createHash("sha256").update(value).digest();
@@ -20,10 +22,14 @@ export async function GET(request: Request) {
   }
 
   try {
+    if (process.env.ENEBA_PROD_CRON === "true" && process.env.ENEBA_ENV !== "production") {
+      return new Response(null, { status: 404 });
+    }
+    const stock = process.env.ENEBA_PROD_CRON === "true" ? await processStockQueue(25) : undefined;
     const result = await recoverExpiredReservations();
     const payments = await reconcilePaymentBatch();
-    return Response.json({ ...result, payments }, {
-      status: result.failed || payments.failed ? 503 : 200,
+    return Response.json({ ...result, payments, stock }, {
+      status: result.failed || payments.failed || stock?.failed ? 503 : 200,
       headers: { "Cache-Control": "no-store" },
     });
   } catch {

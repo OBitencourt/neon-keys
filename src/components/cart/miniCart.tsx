@@ -113,7 +113,7 @@ function OpenCart({ closeButton }: { closeButton: React.RefObject<HTMLButtonElem
           ) : (
             <>
               <ul className="flex-1 divide-y divide-neon-white/10 overflow-y-auto px-5">
-                {items.map(({ product, quantity }) => (
+                {items.map(({ product, quantity, increaseFailed }) => (
                   <li key={product.id} className="flex gap-4 py-4">
                     <div className="relative h-20 w-20 shrink-0 overflow-hidden rounded-lg border border-neon-gray/30 bg-neon-gray/10">
                       {product.image ? (
@@ -155,7 +155,9 @@ function OpenCart({ closeButton }: { closeButton: React.RefObject<HTMLButtonElem
                         {product.platform}
                       </p>
 
-                      {check.checked && <p className="text-sm text-red-400">{stockIssue({ product, quantity })}</p>}
+                      {check.checked && <p role="status" className="text-sm text-red-400">
+                        {stockIssue({ product, quantity }) || (increaseFailed && "Could not add more units.")}
+                      </p>}
                       <div className="mt-auto flex items-center justify-between pt-2">
                         <div className="flex items-center rounded-md border border-neon-gray/40">
                           <button

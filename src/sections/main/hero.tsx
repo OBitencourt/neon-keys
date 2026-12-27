@@ -202,7 +202,7 @@ function HeroSlide({
 
         {/* Alterações aplicadas no container dos botões/preço */}
         <div className="mt-3 flex items-center justify-between gap-2 sm:mt-2 sm:gap-4">
-          <span className="bg-neon-gradient flex items-center justify-center gap-2 rounded-md px-2 py-2 text-xs font-medium text-neon-white whitespace-nowrap transition-opacity hover:opacity-90 sm:gap-3 sm:px-4 sm:py-3 sm:text-base">
+          {stockLabel(product) && <span className="bg-neon-gradient flex items-center justify-center gap-2 rounded-md px-2 py-2 text-xs font-medium text-neon-white whitespace-nowrap transition-opacity hover:opacity-90 sm:gap-3 sm:px-4 sm:py-3 sm:text-base">
             <Image
               src="/shopping-cart-white.svg"
               alt="Carrinho de compras"
@@ -211,7 +211,7 @@ function HeroSlide({
               className="h-4 w-4 shrink-0 sm:h-6 sm:w-6"
             />
             <span>{stockLabel(product)}</span>
-          </span>
+          </span>}
 
           <div className="shrink-0 text-right">
             {discount !== null && originalPrice && (

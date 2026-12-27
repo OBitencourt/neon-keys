@@ -9,11 +9,12 @@ import { ProductKeyModel } from "@/src/models/productKey";
 import {
   regionLabel,
   storedAllowedCountries,
+  validateRegion,
 } from "@/src/config/regions";
 import { inventoryTransaction } from "@/src/lib/inventory/reservations";
 import { markStockChanged } from "@/src/lib/inventory/stockChange";
-import { commercialIssues, unchangedIdentity } from "@/src/lib/eneba/commercialReview";
-import { matchesSandbox } from "@/src/lib/eneba/account";
+import { commercialIssues, reviewMessage, unchangedIdentity } from "@/src/lib/eneba/commercialReview";
+import { canActivateImport } from "@/src/lib/eneba/account";
 import { updateProductSchema } from "@/src/schemas/adminProducts";
 
 interface RouteContext {
@@ -60,8 +61,15 @@ export async function PATCH(
   const parsed = updateProductSchema.safeParse(body);
 
   if (!parsed.success) {
+    const labels: Record<string, string> = {
+      name: "Nome", platform: "Plataforma", genre: "Género", description: "Descrição",
+      salePrice: "Preço de venda", originalPrice: "Preço original", gallery: "Galeria de imagens",
+      image: "URL HTTPS da capa", heroImage: "URL HTTPS de destaque", steamAppId: "Steam App ID",
+      regionPreset: "Região", includedCountries: "Países incluídos", excludedCountries: "Região e países de ativação",
+    };
+    const fields = [...new Set(parsed.error.issues.map(i => labels[String(i.path[0])] ?? "Dados do produto"))];
     return NextResponse.json(
-      { error: "Dados do produto inválidos", details: parsed.error.flatten() },
+      { error: fields.join(", ") + ". Verifique os valores indicados.", details: parsed.error.flatten() },
       { status: 400 },
     );
   }
@@ -80,28 +88,33 @@ export async function PATCH(
     );
   }
 
-  if (product.eneba?.status === "published") {
+  const published = product.eneba?.status === "published";
+  if (published && (!product.eneba.imported || !unchangedIdentity(product, parsed.data))) {
     return NextResponse.json(
       {
-        error: "A edição de produtos publicados na Eneba está bloqueada.",
+        error: "Não pode alterar a identidade de um produto com sincronização ativa.",
       },
       { status: 409 },
     );
   }
 
   const { originalPrice, status, approveCommercial, ...fields } = parsed.data;
+  if (!product.eneba?.imported && (!fields.salePrice || validateRegion(fields))) {
+    return NextResponse.json({ error: "Confirme o preço de venda e os países de ativação." }, { status: 400 });
+  }
   const review: Record<string, unknown> = {};
   if (product.eneba?.imported) {
     const issues = commercialIssues(product.eneba, parsed.data);
     const approved = !issues.length && (approveCommercial ||
       (product.eneba.commercialApproved && unchangedIdentity(product, parsed.data)));
-    if (approveCommercial && issues.length) {
-      return NextResponse.json({ error: "Confirme a plataforma, a região, a associação, o anúncio e os dados comerciais." }, { status: 409 });
+    if ((approveCommercial || status === "active" || published) && issues.length) {
+      return NextResponse.json({ error: reviewMessage(issues), issues }, { status: 409 });
     }
-    if (status === "active" && (!approved || !product.eneba.commercialApproved ||
-        !unchangedIdentity(product, parsed.data) || process.env.ENEBA_ENV !== "sandbox" ||
-        process.env.VERCEL_ENV === "production" || !matchesSandbox(product.eneba, process.env.ENEBA_AUTH_ID))) {
-      return NextResponse.json({ error: "A ativação exige aprovação prévia e uma associação verificada. Os testes sintéticos ficam inativos." }, { status: 409 });
+    if (status === "active" && !canActivateImport(product.eneba)) {
+      return NextResponse.json({ error: "Conta ou ambiente incompatível. Os produtos de teste permanecem inativos." }, { status: 409 });
+    }
+    if ((status === "active" || published) && !approved) {
+      return NextResponse.json({ error: "Confirme a edição e as restrições de ativação para aprovar o produto." }, { status: 409 });
     }
     review["eneba.commercialApproved"] = Boolean(approved);
     review["eneba.reviewReasons"] = approved ? [] : [...new Set([...issues, "edition", "verifyAssociation"])];
@@ -127,8 +140,9 @@ export async function PATCH(
         {
           _id: product._id, source: "manual", updatedAt: product.updatedAt,
           $nor: [
-            { "eneba.status": "published" },
+            ...(!published ? [{ "eneba.status": "published" }] : []),
             { "eneba.status": "creating", "eneba.auctionId": null },
+            { "eneba.declarationIntent": { $exists: true } },
           ],
         },
         {
