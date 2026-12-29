@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { planCatalog } from "../../../scripts/eneba-catalog-plan.mjs";
-import { isCountryCode, regionLabel, storedAllowedCountries, type RegionInput } from "@/src/config/regions";
+import { regionLabel, storedAllowedCountries } from "@/src/config/regions";
+import { regionFor } from "@/src/utils/regionNormalizer";
+export { regionFor };
 
 export type Scope = { environment: "sandbox" | "production"; accountRef: string };
 export type Listing = Scope & {
@@ -28,10 +30,6 @@ const platforms = new Map([
   ["xbox", "Xbox"], ["riot games", "Riot Games"], ["giants software", "GIANTS Software"],
   ["gog", "GOG"], ["windows store", "Windows Store"],
 ]);
-const countries = new Map([
-  ["brazil", "BR"], ["turkey", "TR"], ["poland", "PL"], ["united kingdom", "GB"],
-  ["united states", "US"], ["argentina", "AR"],
-]);
 
 function normalized(value?: string) {
   return value?.normalize("NFC").trim().toLowerCase().replace(/\s+/g, " ") ?? "";
@@ -39,16 +37,6 @@ function normalized(value?: string) {
 
 export function platformFor(drm?: string) {
   return platforms.get(normalized(drm).replace(/[_-]/g, " ")) ?? null;
-}
-
-export function regionFor(codes: string[]): RegionInput | null {
-  if (codes.length !== 1) return null;
-  const code = normalized(codes[0]).replace(/[ _-]+/g, " ");
-  if (code === "global" || code === "worldwide") return { regionPreset: "GLOBAL" };
-  const iso = countries.get(code) ?? [...countries.values()].find(c => c === code.toUpperCase());
-  if (iso && isCountryCode(iso)) return { regionPreset: "CUSTOM", includedCountries: [iso] };
-  // Europe, LATAM e ROW não provam cobertura de países.
-  return null;
 }
 
 export function buildPlan(rows: Listing[], destination: Destination[], scope: Scope) {

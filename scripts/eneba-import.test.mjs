@@ -1,4 +1,5 @@
 import test from "node:test";
+import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 import { createJiti } from "jiti";
 import { createElement } from "react";
@@ -69,17 +70,19 @@ test("stock e preço remotos não ativam o produto nem criam chaves", async () =
   assert.equal((await availableQuantities([draft._id])).size, 0);
 });
 
-test("preços, descrições e imagens personalizados sobrevivem a uma atualização", async () => {
+test("preços, exclusões, descrições e imagens personalizados sobrevivem a uma atualização", async () => {
   const store = memory();
   const ids = [rows[0].id];
   await importCatalog(rows, scope, store, ids, false);
   const [doc] = store.documents;
   Object.assign(doc, { salePrice: 42, image: "cover", heroImage: "hero", description: "local", gallery: ["art"] });
+  doc.excludedCountries = ["BR"];
   const changed = structuredClone(rows);
   changed[0].price.amount += 100;
   const result = await importCatalog(changed, scope, store, ids, false);
   assert.equal(result.completed, 1);
   assert.equal(doc.eneba.referenceCents, 1399);
+  assert.deepEqual(doc.excludedCountries, ["BR"]);
   assert.deepEqual([doc.salePrice, doc.image, doc.heroImage, doc.description, doc.gallery], [42, "cover", "hero", "local", ["art"]]);
 });
 
@@ -114,7 +117,7 @@ test("bloqueados, inativos, não vendáveis e tipos incompatíveis ficam fora do
   disabled.product.isSellable = false;
   assert.equal(buildPlan([disabled], [], scope)[0].action, "review");
   const plan = buildPlan(rows, [], scope);
-  assert.equal(plan.filter((p) => p.action === "createDraft").length, 4);
+  assert.equal(plan.filter((p) => p.action === "createDraft").length, 6);
   assert.ok(plan.filter((p) => p.commercialStatus !== "ACTIVE").every((p) => p.action === "review"));
   assert.ok(plan.filter((p) => p.type !== "GAME").every((p) => p.action === "incompatible"));
   const store = memory();
@@ -123,7 +126,10 @@ test("bloqueados, inativos, não vendáveis e tipos incompatíveis ficam fora do
 });
 
 test("países ISO, regiões ambíguas e DRM", () => {
-  for (const code of ["Europe", "ROW", "LATAM", "unknown"]) assert.equal(regionFor([code]), null);
+  for (const code of ["Europe", "ROW", "unknown"]) assert.equal(regionFor([code]), null);
+  assert.deepEqual(regionFor(["LATAM"]), { regionPreset: "LATAM" });
+  assert.deepEqual(regionFor(["Germany"]), regionFor(["DE"]));
+  assert.deepEqual(regionFor(["mexico"]).includedCountries, ["MX"]);
   assert.equal(regionFor(["GLOBAL", "Europe"]), null);
   assert.equal(regionFor(["GLOBAL"]).regionPreset, "GLOBAL");
   for (const [region, iso] of Object.entries({ brazil: "BR", turkey: "TR", poland: "PL", united_kingdom: "GB", united_states: "US", argentina: "AR" })) {
@@ -227,17 +233,19 @@ test("piloto com jogo elegível e rascunho LATAM não ativa nem sincroniza e adm
   const ids = ["demo-orbit", "demo-relay", "demo-drift"];
   const plan = buildPlan(rows, [], scope);
   assert.equal(plan.filter(p => p.canImport).length, 9);
-  assert.equal(plan.filter(p => p.reviewDraft).length, 5);
+  assert.equal(plan.filter(p => p.reviewDraft).length, 3);
   const review = plan.find(p => p.auctionId === "demo-relay");
-  assert.equal(review.reviewDraft, true);
+  assert.equal(review.reviewDraft, false);
   assert.equal((await importCatalog(rows, scope, store, ids, false)).completed, 3);
   assert.equal((await importCatalog(rows, scope, store, ids, false)).completed, 0);
   const draft = store.documents.find(p => p.eneba.auctionId === "demo-relay");
   assert.equal(draft.status, "inactive");
   assert.equal(draft.eneba.commercialApproved, false);
   assert.equal(draft.eneba.syncEnabled, false);
-  assert.equal(draft.regionPreset, "CUSTOM");
-  assert.ok(draft.eneba.reviewReasons.includes("verifyRegion"));
+  assert.equal(draft.regionPreset, "LATAM");
+  assert.equal(draft.allowedCountries.length, 20);
+  assert.ok(!draft.eneba.reviewReasons.includes("verifyRegion"));
+  assert.ok(draft.eneba.reviewReasons.includes("edition"));
   await new ProductModel(draft).validate();
 });
 
@@ -258,11 +266,13 @@ test("aliases de país e revisão territorial explícita preservam exclusões es
   const { commercialIssues, unchangedIdentity } = load("../src/lib/eneba/commercialReview.ts");
   assert.equal(regionFor(["Worldwide"]).regionPreset, "GLOBAL");
   assert.deepEqual(regionFor(["BR"]), regionFor(["Brazil"]));
-  assert.equal(regionFor(["Latin America"]), null);
+  assert.deepEqual(regionFor(["Latin America"]), regionFor(["latam"]));
   const mapping = draftFor(buildPlan(rows, [], scope).find(p => p.auctionId === "demo-relay")).eneba;
   const game = { name: "Synthetic", regionPreset: "LATAM", excludedCountries: ["AR"],
     platform: "Windows Store", image: "cover", description: "local", salePrice: 1 };
   assert.deepEqual(commercialIssues(mapping, game), []);
+  assert.ok(commercialIssues(mapping, { ...game, includedCountries: ["US"] }).includes("verifyRegion"));
+  assert.deepEqual(commercialIssues(mapping, { ...game, regionPreset: "CUSTOM", includedCountries: ["BR"], excludedCountries: [] }), []);
   assert.ok(commercialIssues(mapping, { ...game, regionPreset: "GLOBAL" }).includes("verifyRegion"));
   assert.ok(commercialIssues(mapping, { ...game, platform: "Steam" }).includes("verifyDrm"));
   assert.ok(!unchangedIdentity(game, { ...game, excludedCountries: [] }));
@@ -280,7 +290,25 @@ test("pré-visualização inclui rascunhos regionais mas exclui bloqueados na co
   assert.equal(response.persisted, false);
 });
 
-test("editor recusa ativação sem aprovação, com região global indevida ou com conta sintética", async () => {
+test("editor só pede confirmação pendente e permite visibilidade sem chaves após aprovação", () => {
+  const Form = createJiti(import.meta.url, {
+    tsconfigPaths: true, tryNative: false, jsx: { runtime: "automatic" }, fsCache: false,
+    virtualModules: { "next/navigation": { useRouter: () => ({}) } },
+  })("../src/components/admin/editProductForm.tsx").default;
+  const product = { id: "1", status: "inactive", name: "Example", platform: "Steam", salePrice: 1,
+    regionPreset: "LATAM", includedCountries: [], excludedCountries: [], gallery: [],
+    genre: "Other", description: "", image: "" };
+  const render = commercialApproved => renderToStaticMarkup(createElement(Form, { product,
+    inventory: { ...product, region: "LATAM", imported: true, stock: 0, commercialStatus: "ACTIVE",
+      canActivate: true, commercialApproved, originalRegions: ["latam"], reviewReasons: [] } }));
+  const approved = render(true);
+  assert.match(approved, /Revisão comercial · Aprovada/);
+  assert.doesNotMatch(approved, /Verifiquei a associação/);
+  assert.match(approved, /<option value="active">Ativo/);
+  assert.match(render(false), /Verifiquei a associação/);
+});
+
+test("editor bloqueia testes e aceita importação comercial aprovada sem stock nem nova confirmação", async () => {
   const draft = draftFor(buildPlan(rows, [], scope).find(p => p.auctionId === "demo-relay"));
   const id = "a".repeat(24);
   const local = { ...draft, _id: id, regionPreset: "CUSTOM", includedCountries: ["BR"], excludedCountries: [] };
@@ -290,11 +318,12 @@ test("editor recusa ativação sem aprovação, com região global indevida ou c
       "@/src/lib/mongodb": { connectDB() {} },
       "@/src/lib/inventory/reservations": { inventoryTransaction: task => task({}) },
       "@/src/lib/inventory/stockChange": { markStockChanged: () => assert.fail() },
-      "@/src/models/productKey": { ProductKeyModel: { countDocuments: () => 1 } },
+      "@/src/models/productKey": { ProductKeyModel: { countDocuments: () => assert.fail() } },
       "@/src/models/product": { ProductModel: {
         findOne: () => local,
         updateOne(filter, change) {
-          assert.equal(change.$set.status, "inactive");
+          if (local.eneba.environment === "sandbox") assert.equal(change.$set.status, "inactive");
+          local.status = change.$set.status;
           local.eneba.commercialApproved = change.$set["eneba.commercialApproved"];
           return { matchedCount: 1 };
         },
@@ -320,6 +349,21 @@ test("editor recusa ativação sem aprovação, com região global indevida ou c
   assert.equal((await save({ approveCommercial: true })).status, 200);
   assert.equal(local.eneba.commercialApproved, true);
   assert.equal((await save({ status: "active" })).status, 409);
+
+  const { accountRef } = load("../src/lib/eneba/account.ts");
+  local.name = "Example";
+  local.eneba = { ...local.eneba, environment: "production", commercialApproved: false,
+    accountRef: accountRef("production", process.env.ENEBA_PROD_AUTH_ID || "example"),
+    productId: randomUUID(), auctionId: randomUUID() };
+  assert.equal((await save({ status: "active" })).status, 409);
+  assert.equal((await save({ status: "active", approveCommercial: true })).status, 200);
+  assert.equal((await save({ description: "Nova descrição" })).status, 200);
+  assert.equal(local.eneba.commercialApproved, true);
+  assert.equal((await save({ name: "Different edition" })).status, 409);
+  assert.equal((await save({ includedCountries: ["BR", "AR"] })).status, 409);
+  assert.equal((await save({ status: "inactive" })).status, 200);
+  assert.equal((await save({ status: "active" })).status, 200);
+  assert.equal(local.eneba.syncEnabled, false);
 });
 
 test("preço inicial vem do vendedor em cêntimos EUR, sem margem nem substituição de preços locais", async () => {

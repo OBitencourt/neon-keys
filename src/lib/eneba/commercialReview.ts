@@ -1,4 +1,4 @@
-import type { RegionInput } from "@/src/config/regions";
+export { unchangedIdentity } from "@/src/utils/regionNormalizer";
 import { ALL_COUNTRIES, validateRegion, resolveAllowedCountries } from "@/src/config/regions";
 import { platformFor, regionFor } from "./catalogImport";
 import type { UpdateProductInput } from "@/src/schemas/adminProducts";
@@ -21,9 +21,9 @@ export function commercialIssues(mapping: Mapping, fields: UpdateProductInput) {
   if (!fields.salePrice) issues.push("salePrice");
   const expected = regionFor(mapping.regionCodes ?? []);
   const allowed = resolveAllowedCountries(fields);
+  const coverage = expected && new Set(resolveAllowedCountries(expected));
   if (validateRegion(fields) || (!expected && (fields.regionPreset === "GLOBAL" || allowed.length === ALL_COUNTRIES.length)) ||
-      (expected?.regionPreset === "CUSTOM" &&
-        (allowed.length !== 1 || expected.includedCountries?.[0] !== allowed[0]))) {
+      (coverage && allowed.some(code => !coverage.has(code)))) {
     issues.push("verifyRegion", "activationCountries");
   }
   if (!["ACTIVE", "INACTIVE", "DISABLED"].includes(mapping.commercialStatus ?? "")) issues.push("checkListing");
@@ -43,11 +43,4 @@ const messages: Record<string, string> = {
 
 export function reviewMessage(issues: string[]) {
   return issues.filter(i => i !== "activationCountries").map(i => messages[i]).join(" ");
-}
-
-export function unchangedIdentity(product: RegionInput & { name: string; platform: string },
-  fields: UpdateProductInput) {
-  return product.name === fields.name && product.platform === fields.platform &&
-    product.regionPreset === fields.regionPreset &&
-    resolveAllowedCountries(product).join() === resolveAllowedCountries(fields).join();
 }

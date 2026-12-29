@@ -30,14 +30,18 @@ export function productionSeller(env = process.env) {
 }
 
 export function canActivateImport(mapping?: { environment?: string; accountRef?: string;
-  productId?: string; auctionId?: string } | null) {
-  if (process.env.ENEBA_ENV === "sandbox" && process.env.VERCEL_ENV !== "production") {
-    return matchesSandbox(mapping ?? null, process.env.ENEBA_AUTH_ID);
+  imported?: boolean; status?: string; syncEnabled?: boolean; productId?: string; auctionId?: string } | null) {
+  if (mapping?.environment !== "production" || !/^[a-f\d]{64}$/.test(mapping.accountRef ?? "") ||
+      ![mapping.productId, mapping.auctionId].every(id => !!id && /^[a-f\d]{8}(-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id))) {
+    return false;
+  }
+  // Visibilidade local de metadados importados. O Preview não precisa de credenciais comerciais.
+  if (mapping.imported && mapping.status === "unpublished" && mapping.syncEnabled === false) {
+    const seller = accountRef("production", process.env.ENEBA_PROD_AUTH_ID);
+    return seller ? mapping.accountRef === seller : process.env.VERCEL_ENV !== "production";
   }
   try {
-    const seller = productionSeller();
-    return mapping?.environment === seller.environment && mapping.accountRef === seller.accountRef &&
-      [mapping.productId, mapping.auctionId].every(id => !!id && /^[a-f\d]{8}(-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id));
+    return mapping.accountRef === productionSeller().accountRef;
   } catch {
     return false;
   }

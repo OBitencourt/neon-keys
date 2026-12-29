@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import RegionFields, { type RegionValue } from "./regionFields";
 import type { RegionKey } from "@/src/config/regions";
+import { unchangedIdentity } from "@/src/utils/regionNormalizer";
 import { ProductOperations } from "./productOperations";
 import type { ProductRow } from "@/src/lib/admin/catalog";
 import SteamImagePicker from "./steamImagePicker";
@@ -78,8 +79,11 @@ export default function EditProductForm({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const approved = inventory.commercialApproved && unchangedIdentity(product, { ...form, ...region });
+  const confirming = inventory.imported && !approved && approve;
 
   function update(field: keyof typeof form, value: string) {
+    if (field === "name" || field === "platform") setApprove(false);
     setForm((prev) => ({ ...prev, [field]: value }));
   }
 
@@ -125,7 +129,7 @@ export default function EditProductForm({
         .filter(Boolean),
       steamAppId: form.steamAppId ? Number(form.steamAppId) : null,
       status: form.status,
-      approveCommercial: approve,
+      ...(confirming ? { approveCommercial: true } : {}),
     };
 
     try {
@@ -188,14 +192,18 @@ export default function EditProductForm({
           <div className="space-y-7 rounded-2xl bg-zinc-950 p-5 sm:p-8">
             {inventory.imported && (
               <section className="space-y-3 rounded-xl border border-amber-500/30 p-4 text-sm">
-                <h2 className="font-bold">Revisão comercial · {inventory.commercialApproved ? "Aprovada" : "Pendente"}</h2>
+                <h2 className="font-bold">Revisão comercial · {approved ? "Aprovada" : "Pendente"}</h2>
                 <p>Região Eneba · {inventory.originalRegions.map(pt).join(", ")} · {pt(inventory.commercialStatus)}</p>
-                <ul>{inventory.reviewReasons.map(reason => <li key={reason}>{pt(reason)}</li>)}</ul>
-                <p>Para guardar um rascunho incompleto, escolha Inativo e deixe a confirmação desmarcada. Os testes ficam inativos.</p>
-                <label className="flex items-start gap-2">
-                  <input type="checkbox" checked={approve} onChange={event => setApprove(event.target.checked)} />
-                  Verifiquei a associação, a edição e as restrições de ativação desta chave. Aprovar os dados comerciais.
-                </label>
+                {!approved && <>
+                  <ul>{inventory.reviewReasons.map(reason => <li key={reason}>{pt(reason)}</li>)}</ul>
+                  <p>Para guardar um rascunho incompleto, escolha Inativo e deixe a confirmação desmarcada.</p>
+                  <label className="flex items-start gap-2">
+                    <input type="checkbox" checked={approve} onChange={event => setApprove(event.target.checked)} />
+                    Verifiquei a associação, a edição e as restrições de ativação desta chave. Aprovar os dados comerciais.
+                  </label>
+                </>}
+                {!inventory.canActivate && <p>Ativação indisponível. Verifique a conta e as referências comerciais. Os testes ficam inativos.</p>}
+                {inventory.canActivate && !inventory.stock && <p>Se estiver ativo, o produto aparece na loja como esgotado até à reposição.</p>}
               </section>
             )}
             {product.publishedOnEneba && product.status === "active" && (
@@ -378,7 +386,7 @@ export default function EditProductForm({
 
               <RegionFields
                 value={region}
-                onChange={setRegion}
+                onChange={value => { setApprove(false); setRegion(value); }}
                 inputClass={fieldClass}
                 labelClass={labelClass}
               />
@@ -390,7 +398,7 @@ export default function EditProductForm({
                   value={form.status}
                   onChange={(e) => update("status", e.target.value)}
                 >
-                  <option disabled={inventory.imported && (!inventory.canActivate || (!inventory.commercialApproved && !approve))} value="active">Ativo</option>
+                  <option disabled={inventory.imported && (!inventory.canActivate || (!approved && !confirming))} value="active">Ativo</option>
                   <option value="inactive">Inativo</option>
                 </select>
               </div>

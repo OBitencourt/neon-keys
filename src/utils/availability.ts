@@ -9,7 +9,7 @@ export function purchasable(product: Product) {
 }
 
 export function stockLabel(product: Product) {
-  return purchasable(product) ? "" : "Out of stock";
+  return purchasable(product) ? "" : "OUT OF STOCK";
 }
 
 export function quantityLimit(product: Product) {

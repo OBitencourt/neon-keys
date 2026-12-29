@@ -1404,7 +1404,7 @@ test("catálogo mantém jogos ativos esgotados e conta só chaves que a reserva 
   assert(!Object.hasOwn(game, "stock"));
   keys[0].status = "reserved";
   const [empty] = await catalog.getProducts();
-  assert.equal(availability.stockLabel(empty), "Out of stock");
+  assert.equal(availability.stockLabel(empty), "OUT OF STOCK");
   assert.equal(availability.quantityLimit(empty), 0);
   products[0].status = "inactive";
   assert.deepEqual(await catalog.getProducts(), []);
@@ -1773,10 +1773,18 @@ test("Sandbox exige autorização explícita e não aceita produção nem stock 
   assert.equal(api.mutations.length, 0);
 });
 
+test("região LATAM exata dispensa confirmação, mas exclusões exigem revisão", () => {
+  const { getRegionMatch } = load("../src/utils/regionNormalizer.ts");
+  assert.equal(getRegionMatch({ regionPreset: "LATAM" }, ["latam"]), "match");
+  assert.equal(getRegionMatch({ regionPreset: "LATAM", excludedCountries: ["BR"] }, ["latam"]), "review");
+  assert.equal(getRegionMatch({ regionPreset: "CUSTOM", includedCountries: ["MX"] }, ["Mexico"]), "match");
+  assert.equal(getRegionMatch({ regionPreset: "GLOBAL" }, ["ROW"]), "review");
+});
+
 test("confirmação regional não permite trocar jogo, edição, DRM, tipo ou região incompatível", async () => {
   const { sync, api, game, remote } = sellerFixture();
   game.regionPreset = "EU";
-  remote.regions = [{ code: "EU" }];
+  remote.regions = [{ code: "Europe" }];
   const { review } = await sync();
   assert.ok(review);
   for (const delta of [
@@ -1981,6 +1989,13 @@ test("Production exige configuração explícita, conta, cluster e base isolados
   assert.equal(account.canActivateImport(link), true);
   assert.equal(account.canActivateImport({ ...link, auctionId: "demo-example" }), false);
   assert.equal(account.canActivateImport({ ...link, accountRef: "foreign" }), false);
+  const preview = route("../src/lib/eneba/account.ts", { VERCEL_ENV: "preview", ENEBA_ENV: "sandbox" }, {});
+  const detached = { ...link, imported: true, syncEnabled: false, status: "unpublished" };
+  assert.equal(preview.canActivateImport(detached), true);
+  assert.equal(preview.canActivateImport({ ...detached, environment: "sandbox" }), false);
+  assert.equal(preview.canActivateImport({ ...detached, syncEnabled: true }), false);
+  assert.equal(preview.canActivateImport({ ...detached, auctionId: "demo-pilot" }), false);
+  assert.equal(account.canActivateImport({ ...detached, accountRef: "b".repeat(64) }), false);
 });
 
 test("callback Production verifica o anúncio do vendedor, independentemente do preço local", async () => {

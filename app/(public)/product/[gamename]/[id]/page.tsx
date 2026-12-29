@@ -208,11 +208,13 @@ export default async function ProductPage({
                   />
 
                   <span className="-mt-2">
-                    List of allowed countries for this
-                    product version:
+                    Activation region guide
                   </span>
                 </h2>
 
+                <p className="mb-3 text-sm text-neon-gray">
+                  Regional coverage is a guide. Individual keys may have additional restrictions.
+                </p>
                 <div className="grid grid-cols-2 gap-3 text-zinc-300 text-sm">
                   {!product.allowedCountries.length && (
                     <p className="col-span-2">{product.region === "GLOBAL" ? "Worldwide" : product.region} · Check exclusions below.</p>
@@ -222,9 +224,7 @@ export default async function ProductPage({
                       key={country}
                       className="flex items-center gap-2"
                     >
-                      <span className="w-4 h-4 rounded-full bg-neon-green text-[#71B433] text-xs flex items-center justify-center font-bold">
-                        ✓
-                      </span>
+                      <span aria-hidden="true">•</span>
 
                       <span>{country}</span>
                     </div>

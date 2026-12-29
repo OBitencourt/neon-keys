@@ -126,8 +126,9 @@ export default function RegionFields({
 
       <p className="text-xs text-neon-gray">
         {isWorldwide(value)
-          ? "Mundial — sem restrições por país."
-          : `${total} ${total === 1 ? "país permitido" : "países permitidos"}.`}
+          ? "Cobertura mundial."
+          : `${total} ${total === 1 ? "país selecionado" : "países selecionados"}.`}
+        {" "}A cobertura da região é indicativa. Confirme as restrições da chave e ajuste as exclusões.
       </p>
     </div>
   );

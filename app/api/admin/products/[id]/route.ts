@@ -110,8 +110,8 @@ export async function PATCH(
     if ((approveCommercial || status === "active" || published) && issues.length) {
       return NextResponse.json({ error: reviewMessage(issues), issues }, { status: 409 });
     }
-    if (status === "active" && !canActivateImport(product.eneba)) {
-      return NextResponse.json({ error: "Conta ou ambiente incompatível. Os produtos de teste permanecem inativos." }, { status: 409 });
+    if (status === "active" && (product.type !== "Game" || !canActivateImport(product.eneba))) {
+      return NextResponse.json({ error: "Verifique a conta e as referências do anúncio comercial. Os testes ficam inativos." }, { status: 409 });
     }
     if ((status === "active" || published) && !approved) {
       return NextResponse.json({ error: "Confirme a edição e as restrições de ativação para aprovar o produto." }, { status: 409 });
@@ -120,7 +120,7 @@ export async function PATCH(
     review["eneba.reviewReasons"] = approved ? [] : [...new Set([...issues, "edition", "verifyAssociation"])];
   }
 
-  if (status === "active" && product.status !== "active") {
+  if (status === "active" && product.status !== "active" && !product.eneba?.imported) {
     const availableKeys = await ProductKeyModel.countDocuments({
       productId: product._id,
       status: "available", deliveredAt: null, reservationItemId: null,
@@ -160,7 +160,9 @@ export async function PATCH(
         },
         { runValidators: true, session },
       );
-      if (result.matchedCount && status !== product.status) await markStockChanged(id, session);
+      if (result.matchedCount && status !== product.status && product.eneba?.syncEnabled) {
+        await markStockChanged(id, session);
+      }
       return result;
     });
 
