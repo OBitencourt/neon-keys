@@ -1,7 +1,7 @@
 # AGENTS.md — Neon Keys
 
 > Guia de trabalho para agentes de programação (incluindo Codex no VS Code).
-> **Revisão de 27/12/2026** · Preparação do lançamento após a Etapa 5.5 na branch `testes`. Distinguir resultados locais, inspeção de código e integrações por validar. Confirmar caminhos, implementações, comandos e contratos reais antes de alterar código.
+> **Revisão de 29/12/2026** · Preparação do lançamento após a Etapa 5.5 na branch `testes`. Distinguir resultados locais, inspeção de código e integrações por validar. Confirmar caminhos, implementações, comandos e contratos reais antes de alterar código.
 
 ## 1. Objetivo e prioridades
 
@@ -76,6 +76,7 @@ Caminhos confirmados no repositório local
 | `src/lib/eneba/syncNewProduct.ts` | Valida associação e inicia publicação |
 | `src/lib/eneba/registerCallback.ts` | Registo de callbacks Eneba |
 | `app/api/admin/products/route.ts` | Cadastro administrativo de produtos |
+| `app/api/admin/products/bulk/route.ts` | Aprovar, ativar ou desativar importações comerciais na Neon Keys |
 | `app/api/admin/products/[id]/eneba/sync/route.ts` | Sincronização administrativa |
 | `app/api/admin/eneba/products/search/route.ts` | Pesquisa de catálogo Eneba |
 | `app/api/eneba/declared-stock/route.ts` | Callbacks `RESERVE`, `PROVIDE`, `CANCEL` |
@@ -359,6 +360,14 @@ Regiões conhecidas no código: `GLOBAL`, `EU`, `EEA`, `LATAM`, `NORTH_AMERICA`,
 - Validação com consultas administrativas reais sobre 346 produtos em 14 páginas, pesquisa, filtros de revisão e stock. Mediana de 50 ms por página nesta execução local. Exercitados em memória a pesquisa e os filtros públicos sobre os 341 rascunhos e 15 páginas com links únicos. HTTP local com o build, Shop e dois produtos ativos 200, rascunho 404 e excluído do carrinho, páginas privadas sem sessão 307. Não houve ativação de jogos para testes nem validação visual autenticada no Preview.
 - Ensaio autorizado no Atlas e Stripe Test Mode com duas identidades sintéticas. O processo local restringiu a consulta do checkout aos dois documentos InventoryTest e simulou a sessão na rota de revelação. Stock insuficiente reverteu o lote. Recusa permitiu nova tentativa e cancelamento libertou a chave. Compra de duas linhas com três unidades por 500 cêntimos. Histórico e seleção My Games verificados. Revelação repetível do titular com 200 e acesso alheio com 404. Reconciliação por consulta no servidor, sem comprovação do webhook neste ensaio. Limpeza transacional confirmada dos dois produtos, quatro chaves, duas encomendas e três reservas. Os registos da Stripe permanecem no ambiente de teste.
 
+#### Gestão local dos importados em lote · 29/12/2026
+
+- Em `/admin/products`, selecionar linhas, a página ou todos os importados elegíveis dos resultados filtrados. A seleção guarda ID e versão entre páginas. Aplicar outra pesquisa, filtro ou ordenação reinicia a seleção. Steam e revisão regional continuam limitados à página. O total de elegíveis para seleção não garante aprovação de todos os jogos.
+- `PATCH /api/admin/products/bulk` exige administrador e origem local. Aceita uma ação por pedido, filtros e até 1000 referências distintas. No servidor, reaplicar os filtros e comparar as versões em transação. Identificar os ignorados e apresentar os motivos com links para o editor. Em caso de conflito de escrita, atualizar a lista antes de repetir.
+- A aprovação em lote dispensa confirmação individual quando a identidade importada, edição, DRM, associação, preço, descrição, capa e cobertura regional passam nas validações. Reutilizar o schema do editor e `commercialIssues`. LATAM, GLOBAL e países reconhecidos dispensam confirmação regional adicional. Rever ambiguidades no editor. A ativação exige aprovação prévia e admite stock zero. Desativar preserva a aprovação.
+- Apenas jogos comerciais importados sem sincronização, com estado Eneba `unpublished` e sem declaração em curso. Nunca alterar preços, chaves, fila, anúncios ou configuração do canal com estas ações. Não publicar pilotos sintéticos.
+- Consulta de staging apenas em leitura. Dos 341 jogos, 232 passaram na validação comercial em memória, 105 careciam de descrição e capa, três tinham a região pendente e um já estava aprovado. Não houve aprovação, ativação ou desativação real em lote. O utilizador comunicou que publicou o ficheiro de verificação na master. Aguardar confirmação do domínio pelo Lucas.
+
 #### Configuração futura da Vercel Production e Stripe Live
 
 1. Manter desativada a opção `STRIPE_LIVE_ENABLED`. Não configurar credenciais reais nem publicar sem autorização. Criar separadamente o ambiente comercial antes de o utilizar. Verificar índices únicos, permissões, origens HTTPS, Better Auth, OAuth, segredos de inventário e cópias de segurança. `BETTER_AUTH_URL` e `NEXT_PUBLIC_APP_URL` devem corresponder ao domínio comercial. A lista fixa de origens de desenvolvimento é excluída em Production.
@@ -367,6 +376,8 @@ Regiões conhecidas no código: `GLOBAL`, `EU`, `EEA`, `LATAM`, `NORTH_AMERICA`,
 4. Antes da abertura, confirmar reconciliação de pagamentos e webhooks, alertas, políticas de reembolso, termos e privacidade, stock real e compra autorizada de ponta a ponta. Manter sincronização e callbacks Eneba desligados. Para interromper novas vendas com pagamentos em curso, fechar entradas de checkout preservando reconciliação e webhook até liquidar as pendências.
 
 ### Verificações locais
+
+- **29/12/2026**. Passaram 161 testes isolados, TypeScript, ESLint e build de 33 páginas. No Chrome, tabela isolada com 341 linhas sintéticas e API simulada. Verificados seleção individual, página, seleção global, exclusão de uma linha, navegação, mudança de pesquisa, pedido e resumo dos ignorados. Falta validar a experiência autenticada em Preview e a escrita real com autorização.
 
 - **27/12/2026**. 158 testes isolados, incluindo renderização do editor, ativação sem stock e regiões, TypeScript, ESLint e build de 32 páginas aprovados. O ensaio Stripe ocorreu em Test Mode antes de preparar o seletor de ambiente. O caminho Live só foi exercitado com SDK simulado.
 

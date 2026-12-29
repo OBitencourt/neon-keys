@@ -1,4 +1,7 @@
 import test from "node:test";
+import { randomUUID } from "node:crypto";
+import { Types } from "mongoose";
+import { identity } from "./eneba-catalog-plan.mjs";
 import assert from "node:assert/strict";
 import { createJiti } from "jiti";
 import sift from "sift";
@@ -225,4 +228,122 @@ test("revisão regional exige autorização, confirmação individual e igualdad
   assert.equal(changes.length, 2);
   assert.ok(changes.every(c => !c.status && !c["eneba.commercialApproved"] && !c["eneba.syncEnabled"]));
   assert.deepEqual(changes[0]["eneba.reviewReasons"], ["edition"]);
+});
+
+function importedGame(code = "latam") {
+  const { accountRef } = load("../src/lib/eneba/account.ts");
+  const { regionFor } = load("../src/utils/regionNormalizer.ts");
+  const { storedAllowedCountries } = load("../src/config/regions.ts");
+  const region = { includedCountries: [], excludedCountries: [], ...regionFor([code]) };
+  const name = "Orbit " + code;
+  return {
+    _id: new Types.ObjectId(), updatedAt: new Date(1), source: "manual", type: "Game", status: "inactive",
+    name, platform: "Steam", salePrice: 12.34, genre: "Other", description: "Local", image: "https://example.invalid/art",
+    ...region, allowedCountries: storedAllowedCountries(region),
+    eneba: { imported: true, commercialApproved: false, environment: "production",
+      status: "unpublished", syncEnabled: false, commercialStatus: "ACTIVE",
+      accountRef: accountRef("production", process.env.ENEBA_PROD_AUTH_ID || "example"),
+      auctionId: randomUUID(), productId: randomUUID(), drm: "steam", regionCodes: [code],
+      identity: identity({ name, drm: { slug: "steam" }, type: { value: "GAME" }, regions: [{ code }] }),
+      reviewReasons: ["edition", "missingContent", "verifyAssociation"] },
+  };
+}
+
+test("seleção global usa os filtros da tabela antes de paginar e exclui importações de teste e sincronizadas", () => {
+  const filters = { page: "4", q: "Orbit", platform: "Steam", status: "inactive", filter: "empty" };
+  const pipeline = catalogPipeline(filters, false, true);
+  const { candidates, rows } = pipeline.at(-1).$facet;
+  assert.ok(pipeline.slice(0, -1).some(stage => stage.$match?.available === 0));
+  assert.equal(rows[1].$skip, 75);
+  assert.ok(candidates.every(stage => !stage.$skip && !stage.$limit));
+  const matches = sift({ $and: [pipeline[0].$match, candidates[0].$match] });
+  const doc = importedGame();
+  assert.ok(matches(doc));
+  for (const change of [{ name: "Other" }, { platform: "Origin" }, { status: "active" },
+    { eneba: { ...doc.eneba, environment: "sandbox" } }, { eneba: { ...doc.eneba, syncEnabled: true } }]) {
+    assert.ok(!matches({ ...doc, ...change }));
+  }
+});
+
+test("revisão em lote reconhece regiões e recusa dados comerciais inválidos ou sintéticos", () => {
+  const { bulkIssue } = load("../src/lib/eneba/commercialReview.ts");
+  for (const code of ["global", "latam", "Brazil", "PT"]) {
+    assert.equal(bulkIssue(importedGame(code), "approve"), null);
+  }
+  const doc = importedGame();
+  for (const fields of [{ image: "" }, { salePrice: 0 }, { salePrice: 1.234 }, { name: "Other edition" },
+    { allowedCountries: [] }, { description: " " }, { platform: "Xbox" }, { type: "InventoryTest" }]) {
+    assert.ok(bulkIssue({ ...doc, ...fields }, "approve"));
+  }
+  for (const patch of [{ environment: "sandbox" }, { productId: "demo" }, { auctionId: "" },
+    { declarationIntent: "zero" }, { syncEnabled: true }, { status: "published" }, { identity: "" },
+    { regionCodes: ["ROW"] }, { commercialStatus: "BLOCKED" }]) {
+    const invalid = { ...doc, eneba: { ...doc.eneba, ...patch, commercialApproved: false } };
+    assert.ok(bulkIssue(invalid, "approve"));
+    assert.ok(bulkIssue(invalid, "activate"));
+  }
+  assert.ok(bulkIssue({ ...doc, eneba: { ...doc.eneba, commercialApproved: true, auctionId: "demo" } }, "activate"));
+});
+
+test("lote exige administrador, origem, IDs únicos, filtros e versões e altera só a decisão local", async () => {
+  let isAdmin = false;
+  const good = importedGame(), missing = importedGame(), old = importedGame(), other = importedGame();
+  const duplicate = importedGame(), outside = importedGame();
+  missing.description = "";
+  other.platform = outside.platform = "Other";
+  outside.eneba.auctionId = duplicate.eneba.auctionId;
+  const docs = [good, missing, old, other, duplicate, outside];
+  const rows = docs.slice(0, 5).map(doc => ({ id: String(doc._id), revision: doc.updatedAt.toISOString() }));
+  old.updatedAt = new Date(2);
+  const session = {};
+  const writes = [];
+  const ProductModel = {
+    aggregate(stages) {
+      return { session(current) {
+        assert.equal(current, session);
+        const found = docs.filter(sift({ $and: stages.filter(s => s.$match).map(s => s.$match) }));
+        return stages.at(-1).$project ? found.map(d => d.eneba) : found;
+      } };
+    },
+    updateMany(filter, change, options) {
+      assert.equal(options.session, session);
+      const matches = docs.filter(sift(filter));
+      assert.deepEqual(matches, [good]);
+      writes.push(change);
+      return { matchedCount: matches.length };
+    },
+  };
+  const { PATCH } = makeLoader({
+    "@/src/lib/admin/acess": { getAdminAccess: () => ({ isAdmin }) },
+    "@/src/lib/mongodb": { connectDB() {} },
+    "@/src/models/product": { ProductModel },
+    "@/src/lib/inventory/reservations": { inventoryTransaction: task => task(session) },
+  })("../app/api/admin/products/bulk/route.ts");
+  const filters = { q: "Orbit", platform: "Steam", sort: "price", filter: "", status: "" };
+  const send = (data = {}, origin = "https://test.invalid") => PATCH(new Request("https://test.invalid/api/admin/products/bulk", {
+    method: "PATCH", headers: { origin, "content-type": "application/json" },
+    body: JSON.stringify({ action: "approve", filters, rows, ...data }),
+  }));
+  assert.equal((await send()).status, 403);
+  isAdmin = true;
+  assert.equal((await send({}, "https://foreign.invalid")).status, 403);
+  for (const data of [{ rows: [] }, { rows: [rows[0], rows[0]] }, { salePrice: 1 }, { action: "publish" }]) {
+    assert.equal((await send(data)).status, 400);
+  }
+  assert.equal((await (await send({ action: "activate" })).json()).changed, 0);
+  const result = await (await send()).json();
+  assert.equal(result.changed, 1);
+  assert.deepEqual(result.skipped.map(r => r.id), rows.slice(1).map(r => r.id));
+  assert.match(result.skipped.map(r => r.reason).join(" "), /descrição.*Alterado.*filtros.*duplicada/);
+  good.eneba.commercialApproved = true;
+  assert.equal((await (await send()).json()).changed, 0);
+  assert.equal((await (await send({ action: "activate" })).json()).changed, 1);
+  good.status = "active";
+  assert.equal((await (await send({ action: "deactivate" })).json()).changed, 1);
+  assert.deepEqual(writes, [
+    { $set: { "eneba.commercialApproved": true, "eneba.reviewReasons": [] } },
+    { $set: { status: "active" } }, { $set: { status: "inactive" } },
+  ]);
+  ProductModel.updateMany = () => ({ matchedCount: 0 });
+  assert.equal((await send({ action: "deactivate" })).status, 409);
 });

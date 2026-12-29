@@ -81,6 +81,7 @@ export function presentProduct(p: RecordRow) {
   const hasContent = p.hasDescription && p.image && p.salePrice > 0;
   return {
     id: String(p._id), name: p.name, platform: p.platform,
+    revision: p.updatedAt?.toISOString(),
     region: p.region === "Custom" && p.includedCountries?.length ? p.includedCountries.join(", ") : p.region,
     image: p.image || "", price: p.salePrice, status: p.status,
     stock: p.available, reserved: p.counts.reserved ?? 0, delivered: p.counts.delivered ?? 0,
@@ -109,17 +110,38 @@ export function presentProduct(p: RecordRow) {
 }
 export type ProductRow = ReturnType<typeof presentProduct>;
 
-export function catalogPipeline(input: Filters, eneba = false) {
-  const { match, filter, page, sort } = queryOptions(input);
-  const earlyStock = sort === "stock" || filter === "empty";
+// A seleção e a escrita usam o mesmo universo da tabela, antes da paginação.
+export function catalogScope(input: Filters, eneba = false) {
+  const { match, filter } = queryOptions(input);
   return [
     { $match: eneba ? { $and: [match, linked] } : match },
-    { $project: { name: 1, platform: 1, salePrice: 1, region: 1, includedCountries: 1, excludedCountries: 1, regionPreset: 1, updatedAt: 1, status: 1, createdAt: 1, eneba: 1, image: 1,
+    ...(filter === "empty" ? [...stock, { $match: { available: 0 } }] : []),
+  ];
+}
+
+export type SelectedProduct = { id: string; revision: string };
+type Candidate = Pick<RecordRow, "_id" | "updatedAt" | "eneba">;
+export const localImports = {
+  type: "Game", status: { $in: ["active", "inactive"] }, "eneba.environment": "production",
+  "eneba.imported": true, "eneba.syncEnabled": false, "eneba.status": "unpublished",
+  "eneba.declarationIntent": { $exists: false },
+};
+
+export function catalogPipeline(input: Filters, eneba = false, selectImports = false) {
+  const { filter, page, sort } = queryOptions(input);
+  const earlyStock = sort === "stock" || filter === "empty";
+  return [
+    ...catalogScope(input, eneba),
+    { $project: { name: 1, type: 1, platform: 1, salePrice: 1, region: 1, includedCountries: 1, excludedCountries: 1, regionPreset: 1, updatedAt: 1, status: 1, createdAt: 1, eneba: 1, image: 1, available: 1, counts: 1,
       hasDescription: { $ne: [{ $ifNull: ["$description", ""] }, ""] } } },
-    ...(earlyStock ? stock : []),
-    ...(filter === "empty" ? [{ $match: { available: 0 } }] : []),
+    ...(sort === "stock" && filter !== "empty" ? stock : []),
     { $facet: {
       total: [{ $count: "n" }],
+      ...(selectImports && { candidates: [
+        { $match: localImports },
+        { $project: { updatedAt: 1, "eneba.accountRef": 1, "eneba.environment": 1, "eneba.productId": 1,
+          "eneba.auctionId": 1, "eneba.imported": 1, "eneba.status": 1, "eneba.syncEnabled": 1 } },
+      ] }),
       rows: [
         { $sort: { [sorts[sort]]: sort === "newest" ? -1 : 1, _id: 1 } },
         { $skip: (page - 1) * pageSize }, { $limit: pageSize },
@@ -129,14 +151,17 @@ export function catalogPipeline(input: Filters, eneba = false) {
   ];
 }
 
-export async function listProducts(input: Filters, eneba = false) {
+export async function listProducts(input: Filters, eneba = false, selectImports = false) {
   const db = await getDb();
   const products = db.collection("products");
   const [[result], platforms] = await Promise.all([
-    products.aggregate<{ total: { n: number }[]; rows: RecordRow[] }>(catalogPipeline(input, eneba)).toArray(),
+    products.aggregate<{ total: { n: number }[]; rows: RecordRow[]; candidates?: Candidate[] }>(
+      catalogPipeline(input, eneba, selectImports)).toArray(),
     products.distinct("platform", { source: "manual" }),
   ]);
   return { rows: result.rows.map(presentProduct), total: result.total[0]?.n ?? 0,
+    candidates: (result.candidates ?? []).flatMap(p => p.updatedAt && canActivateImport(p.eneba)
+      ? [{ id: String(p._id), revision: p.updatedAt.toISOString() }] : []),
     platforms: platforms.filter((p): p is string => typeof p === "string").sort(),
     options: queryOptions(input), pageSize };
 }

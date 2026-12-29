@@ -114,3 +114,14 @@ export const addKeysSchema = productBase
 
 export type UpdateProductInput = z.infer<typeof updateProductSchema>;
 export type CreateProductInput = z.infer<typeof createProductSchema>;
+
+export function productValidationMessage(error: z.ZodError) {
+  const labels: Record<string, string> = {
+    name: "Nome", platform: "Plataforma", genre: "Género", description: "Descrição",
+    salePrice: "Preço de venda", originalPrice: "Preço original", gallery: "Galeria de imagens",
+    image: "URL HTTPS da capa", heroImage: "URL HTTPS de destaque", steamAppId: "Steam App ID",
+    regionPreset: "Região", includedCountries: "Países incluídos", excludedCountries: "Região e países de ativação",
+  };
+  const fields = new Set(error.issues.map(i => labels[String(i.path[0])] ?? "Dados do produto"));
+  return [...fields].join(", ") + ". Verifique os valores indicados.";
+}

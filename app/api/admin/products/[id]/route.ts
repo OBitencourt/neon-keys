@@ -15,7 +15,7 @@ import { inventoryTransaction } from "@/src/lib/inventory/reservations";
 import { markStockChanged } from "@/src/lib/inventory/stockChange";
 import { commercialIssues, reviewMessage, unchangedIdentity } from "@/src/lib/eneba/commercialReview";
 import { canActivateImport } from "@/src/lib/eneba/account";
-import { updateProductSchema } from "@/src/schemas/adminProducts";
+import { productValidationMessage, updateProductSchema } from "@/src/schemas/adminProducts";
 
 interface RouteContext {
   params: Promise<{ id: string }>;
@@ -61,15 +61,8 @@ export async function PATCH(
   const parsed = updateProductSchema.safeParse(body);
 
   if (!parsed.success) {
-    const labels: Record<string, string> = {
-      name: "Nome", platform: "Plataforma", genre: "Género", description: "Descrição",
-      salePrice: "Preço de venda", originalPrice: "Preço original", gallery: "Galeria de imagens",
-      image: "URL HTTPS da capa", heroImage: "URL HTTPS de destaque", steamAppId: "Steam App ID",
-      regionPreset: "Região", includedCountries: "Países incluídos", excludedCountries: "Região e países de ativação",
-    };
-    const fields = [...new Set(parsed.error.issues.map(i => labels[String(i.path[0])] ?? "Dados do produto"))];
     return NextResponse.json(
-      { error: fields.join(", ") + ". Verifique os valores indicados.", details: parsed.error.flatten() },
+      { error: productValidationMessage(parsed.error), details: parsed.error.flatten() },
       { status: 400 },
     );
   }
