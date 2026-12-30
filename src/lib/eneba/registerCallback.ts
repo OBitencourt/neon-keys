@@ -1,6 +1,6 @@
 import "server-only";
 import { isIP } from "node:net";
-import { productionSeller } from "./account";
+import { callbacksEnabled, productionCallbackUrl, productionSeller } from "./account";
 
 import { enebaGraphQL } from "@/src/lib/eneba/client";
 
@@ -22,22 +22,16 @@ export async function registerEnebaCallback(
   url: string,
 ) {
   const production = process.env.ENEBA_ENV === "production";
+  if (!callbacksEnabled()) throw new Error("Registration disabled");
   if (production) {
     productionSeller();
-    if (process.env.ENEBA_PROD_CALLBACKS !== "true" || process.env.ENEBA_PROD_OPERATION !== "register" ||
-        url !== process.env.ENEBA_PROD_CALLBACK_URL || new URL(url).pathname !== "/api/eneba/declared-stock") {
+    if (process.env.ENEBA_PROD_OPERATION !== "register" ||
+        url !== productionCallbackUrl()) {
       throw new Error("Registration disabled");
     }
-  } else if (process.env.ENEBA_ENV !== "sandbox" || process.env.VERCEL_ENV === "production") {
-    throw new Error("Invalid environment");
   }
 
-  const authorization = production ? process.env.ENEBA_PROD_CALLBACK_TOKEN : process.env.ENEBA_CALLBACK_TOKEN;
-
-  if (!authorization?.trim() || authorization.length > 255 || (production && authorization.length < 32)) {
-    throw new Error("Invalid callback authorization");
-  }
-
+  const authorization = process.env.ENEBA_CALLBACK_TOKEN;
   const parsedUrl = new URL(url);
 
   if (

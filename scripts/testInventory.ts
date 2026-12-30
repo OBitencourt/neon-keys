@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { createJiti } from "jiti";
 import mongoose from "mongoose";
-import { getStagingUri } from "./testDatabase.mjs";
+import { testTarget } from "./testDatabase.mjs";
 
 // Aguardar TODAS as operações antes de validar ou iniciar a limpeza.
 async function both<T>(a: Promise<T>, b: Promise<T>) {
@@ -18,7 +18,7 @@ async function main() {
   if (process.argv[2] !== "--approved-staging-write") {
     throw new Error("Explicit approval required");
   }
-  getStagingUri();
+  const { database } = testTarget();
   mongoose.set("autoIndex", false);
   mongoose.set("autoCreate", false);
   const load = createJiti(import.meta.url, {
@@ -29,6 +29,7 @@ async function main() {
   });
   const { connectDB, db, client }: typeof import("@/src/lib/mongodb") =
     load("@/src/lib/mongodb");
+  assert(client && db);
   const { ProductModel }: typeof import("@/src/models/product") =
     load("@/src/models/product");
   const { ProductKeyModel }: typeof import("@/src/models/productKey") =
@@ -74,7 +75,7 @@ async function main() {
 
   let created = false;
   try {
-    assert.equal(db.databaseName, "neonkeys-staging");
+    assert.equal(db.databaseName, database);
     await connectDB();
     assert.equal(mongoose.connection.name, db.databaseName);
     // Não construir índices nem executar o teste se faltar a unicidade.

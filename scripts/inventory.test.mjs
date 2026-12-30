@@ -11,6 +11,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import sift from "sift";
 import ts from "typescript";
 import Stripe from "stripe";
+import { getStagingUri } from "./testDatabase.mjs";
 
 // Executa o serviço real com coleções em memória. Não simula os bloqueios
 // do MongoDB, que são cobertos pelo ensaio opt-in em testInventory.ts.
@@ -187,7 +188,7 @@ const load = createJiti(import.meta.url, {
   tsconfigPaths: true,
   virtualModules: {
     "server-only": {},
-    "@/src/lib/mongodb": { connectDB: async () => fakeDb },
+    "@/src/lib/mongodb": { db: fakeDb, connectDB: async () => fakeDb },
     "@/src/models/product": { ProductModel },
     "@/src/models/order": { OrderModel },
     "@/src/models/productKey": { ProductKeyModel },
@@ -208,6 +209,7 @@ const {
   reserveKeys, deliverKeys, releaseKeys, recoverExpiredReservations, ReservationExpiredError,
 } = load("../src/lib/inventory/reservations.ts");
 const sellerAccount = load("../src/lib/eneba/account.ts");
+const scope = load("../src/lib/databaseScope.ts");
 const sandboxSeller = { environment: "sandbox", accountRef: sellerAccount.accountRef("sandbox", "synthetic") };
 const { reserveKey } = load("../src/lib/inventory/reserveKey.ts");
 
@@ -399,7 +401,8 @@ function route(path, env, modules, globals = {}) {
   runInNewContext(outputText, {
     ...globals, exports, Response, Uint8Array, Date, Error, URL, process: { env },
     require(id) {
-      if (id === "node:crypto" || id === "zod" || id === "mongoose") return require(id);
+      if (id === "@/src/lib/databaseScope" || id === "../databaseScope" || id === "./databaseScope") return scope;
+      if (id === "node:crypto" || id === "node:net" || id === "zod" || id === "mongoose") return require(id);
       assert(Object.hasOwn(modules, id), "Unexpected route dependency");
       return modules[id];
     },
@@ -407,11 +410,12 @@ function route(path, env, modules, globals = {}) {
   return exports;
 }
 
-test("cron bloqueia staging e pedidos não autorizados, comunica falhas parciais", async () => {
+test("cron bloqueia Preview e pedidos não autorizados, comunica falhas parciais", async () => {
   const env = { VERCEL_ENV: "preview", CRON_SECRET: randomUUID() };
   let calls = 0;
   const { GET } = route("../app/api/cron/inventory/expire/route.ts", env, {
     "@/src/lib/eneba/stockQueue": { processStockQueue: () => assert.fail() },
+    "@/src/lib/payments/stripe": { livePayments: () => true },
     "@/src/lib/payments/paymentIntent": { reconcilePaymentBatch: async () => ({ scanned: 0, failed: 0 }) },
     "@/src/lib/inventory/reservations": {
       recoverExpiredReservations: async () => ({ scanned: 1, failed: calls++ }),
@@ -431,7 +435,7 @@ test("cron bloqueia staging e pedidos não autorizados, comunica falhas parciais
 });
 
 test("callbacks Eneba simulados mantêm RESERVE, PROVIDE e CANCEL idempotentes", async () => {
-  const env = { ENEBA_ENV: "sandbox", ENEBA_AUTH_ID: "synthetic", ENEBA_CALLBACK_TOKEN: randomUUID() };
+  const env = { ENEBA_ENV: "sandbox", ENEBA_AUTH_ID: "synthetic", ENEBA_CALLBACKS_ENABLED: "true", ENEBA_CALLBACK_TOKEN: randomUUID() };
   const auctionId = randomUUID();
   const { POST } = route("../app/api/eneba/declared-stock/route.ts", env, {
     "@/src/lib/eneba/account": sellerAccount,
@@ -784,8 +788,84 @@ test("se o pagamento vencer a corrida de cancelamento, conserva todo o stock", a
   assert.equal(orders[0].fulfillmentStatus, "completed");
 });
 
+const promoted = {
+  VERCEL: "1", VERCEL_ENV: "production", NODE_ENV: "production",
+  MONGODB_URI: "mongodb+srv://sample.mongodb.net/neonkeys-staging",
+};
+
+test("local e Preview não criam um cliente Atlas com a configuração antiga, mesmo com URI disponível", async () => {
+  for (const VERCEL_ENV of [undefined, "preview", "development"]) {
+    const env = { VERCEL_ENV, MONGODB_URI: promoted.MONGODB_URI };
+    const db = route("../src/lib/mongodb.ts", env, { mongodb: { MongoClient: class {
+      constructor() { assert.fail("Não deve criar clientes fora do âmbito autorizado"); }
+    } } });
+    assert.equal(db.client, null);
+    assert.equal(db.db, undefined);
+    await assert.rejects(db.getDb(), /disabled/);
+    await assert.rejects(db.connectDB(), /disabled/);
+    for (const name of ["neonkeys-staging", "NeonKeys-Staging", ""]) {
+      const mixed = { ...env, MONGODB_URI: "mongodb+srv://sample.mongodb.net/" + name };
+      assert.throws(() => scope.nonProductionDatabase(mixed));
+      assert.throws(() => getStagingUri(mixed));
+    }
+  }
+});
+
+test("a URI identifica a base promovida apenas em Vercel Production, sem repetir nome e host", () => {
+  const { env, account } = productionFixture();
+  const settings = { ...env, ...promoted };
+  assert.equal(scope.productionDatabase(settings).database, "neonkeys-staging");
+  assert.equal(account.productionSeller(settings).database, "neonkeys-staging");
+  const stripe = options => route("../src/lib/payments/stripe.ts", options, {
+    "server-only": {}, stripe: { default: class FakeStripe {} },
+  }).paymentStripe;
+  assert.throws(stripe(settings), /commercial inventory/);
+  const live = { ...settings, STRIPE_LIVE_ENABLED: "true", STRIPE_SECRET_KEY: "sk_live_" + randomUUID(),
+    STRIPE_WEBHOOK_SECRET: "whsec_" + randomUUID(), NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: "pk_live_" + randomUUID() };
+  assert.doesNotThrow(stripe(live));
+  for (const invalid of [{ VERCEL_ENV: "preview" }, { VERCEL: undefined }, { NODE_ENV: "development" },
+    { MONGODB_URI: undefined }, { MONGODB_URI: "mongodb://localhost/test" },
+    { MONGODB_URI: "mongodb+srv://sample.mongodb.net.evil.example/shop" },
+    { MONGODB_URI: "mongodb+srv://sample.mongodb.net/" }]) {
+    assert.throws(() => scope.productionDatabase({ ...settings, ...invalid }));
+    assert.throws(() => account.productionSeller({ ...settings, ...invalid }));
+    assert.throws(stripe({ ...live, ...invalid }));
+  }
+});
+
+test("o registo usa só a origem HTTPS da aplicação e rejeita endereços de Preview", () => {
+  const { env, account } = productionFixture();
+  for (const BETTER_AUTH_URL of [undefined, "http://example.invalid", "https://127.0.0.1",
+    "https://app.vercel.app", "https://user@example.invalid", "https://example.invalid/a"]) {
+    assert.throws(() => account.productionCallbackUrl({ ...env, BETTER_AUTH_URL }));
+  }
+  assert.equal(account.productionCallbackUrl({ ...env, BETTER_AUTH_URL: env.BETTER_AUTH_URL + "/" }),
+    "https://example.invalid/api/eneba/declared-stock");
+});
+
+test("operador local pode registar callbacks sem cliente Atlas, sem autorizar outras operações", async () => {
+  const { env, account } = productionFixture();
+  Object.assign(env, promoted, { VERCEL: undefined,
+    MONGODB_URI: undefined, ENEBA_PROD_OPERATION: "register" });
+  const registered = [];
+  const service = route("../src/lib/eneba/declaration.ts", env, {
+    "server-only": {}, "./account": account, "./stock": {},
+    "./client": { enebaGraphQL: async () => ({ P_apiCallbacks: registered }) },
+    "./registerCallback": { registerEnebaCallback: async (type, url) => registered.push({ type, url }) },
+  });
+  assert.throws(() => scope.productionDatabase(env));
+  assert.equal((await service.configureAccount("register")).verifiedCallbacks, 3);
+  assert.equal((await service.configureAccount("register")).verifiedCallbacks, 3);
+  assert.equal(registered.length, 3);
+  assert(registered.every(c => c.url === "https://example.invalid/api/eneba/declared-stock"));
+  assert.throws(() => account.productionSeller({ ...env, MONGODB_URI: promoted.MONGODB_URI }));
+  for (const op of ["enable", "import", "zero", "link"]) {
+    assert.throws(() => account.productionSeller({ ...env, ENEBA_PROD_OPERATION: op }));
+  }
+});
+
 test("configuração Stripe recusa chaves ausentes ou live antes de instanciar o SDK", () => {
-  const env = {};
+  const env = { MONGODB_URI: "mongodb+srv://sample.mongodb.net/isolated" };
   const { paymentStripe: testStripe } = route("../src/lib/payments/stripe.ts", env, {
     "server-only": {}, stripe: { default: class FakeStripe {} },
   });
@@ -795,6 +875,9 @@ test("configuração Stripe recusa chaves ausentes ou live antes de instanciar o
   assert.throws(testStripe, /test configuration/);
   env.STRIPE_SECRET_KEY = "sk_test_" + randomUUID();
   assert.doesNotThrow(testStripe);
+  env.MONGODB_URI = promoted.MONGODB_URI;
+  assert.throws(testStripe, /non-production/);
+  env.MONGODB_URI = "mongodb+srv://sample.mongodb.net/isolated";
   env.VERCEL_ENV = "production";
   assert.throws(testStripe, /commercial inventory/);
   delete env.VERCEL_ENV;
@@ -805,19 +888,18 @@ test("configuração Stripe recusa chaves ausentes ou live antes de instanciar o
 test("Stripe Live exige ativação, Vercel Production, Atlas segregado e segredos exclusivos", () => {
   const env = {
     VERCEL: "1", VERCEL_ENV: "production", STRIPE_LIVE_ENABLED: "true",
-    STRIPE_LIVE_SECRET_KEY: "sk_live_" + randomUUID(), STRIPE_LIVE_WEBHOOK_SECRET: "whsec_" + randomUUID(),
+    STRIPE_SECRET_KEY: "sk_live_" + randomUUID(), STRIPE_WEBHOOK_SECRET: "whsec_" + randomUUID(),
     NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: "pk_live_" + randomUUID(),
-    MONGODB_URI: "mongodb+srv://example.mongodb.net/shop", PRODUCTION_DATABASE: "shop",
-    PRODUCTION_ATLAS_HOST: "example.mongodb.net",
+    MONGODB_URI: "mongodb+srv://example.mongodb.net/shop-staging-eu",
   };
   const configured = settings => route("../src/lib/payments/stripe.ts", settings, {
     "server-only": {}, stripe: { default: class FakeStripe {} },
   }).paymentStripe;
   assert.doesNotThrow(configured(env));
   for (const change of [{ VERCEL: undefined }, { VERCEL_ENV: "preview" }, { STRIPE_LIVE_ENABLED: undefined },
-    { STRIPE_LIVE_WEBHOOK_SECRET: "" }, { STRIPE_SECRET_KEY: "test" }, { PRODUCTION_ATLAS_HOST: "other" },
+    { STRIPE_WEBHOOK_SECRET: "" }, { STRIPE_SECRET_KEY: "test" }, { MONGODB_URI: "mongodb+srv://other.invalid/shop" },
     { NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: "pk_test_example" },
-    { PRODUCTION_DATABASE: "neonkeys-staging", MONGODB_URI: "mongodb+srv://example.mongodb.net/neonkeys-staging" }]) {
+    { STRIPE_SECRET_KEY: "sk_test_example" }]) {
     assert.throws(configured({ ...env, ...change }));
   }
 });
@@ -1878,6 +1960,20 @@ test("consulta falhada, anúncio existente ou outra associação local impedem a
   assert.equal(api.mutations.length, 0);
 });
 
+test("cliente Eneba recusa credenciais de outro ambiente e bloqueia stock só com callbacks ativos", async () => {
+  const { env, account } = productionFixture();
+  const { enebaGraphQL } = route("../src/lib/eneba/client.ts", env, {
+    "server-only": {}, "./account": account,
+  }, { fetch: () => assert.fail("Unexpected external request") });
+  env.ENEBA_CLIENT_ID = randomUUID();
+  await assert.rejects(enebaGraphQL("mutation SetStock { example }"), /mutation disabled/);
+  await assert.rejects(enebaGraphQL("query { __typename }"), /Invalid production client/);
+  env.ENEBA_ENV = "sandbox";
+  await assert.rejects(enebaGraphQL("query { __typename }"), /restricted to sandbox/);
+  env.VERCEL_ENV = "preview";
+  await assert.rejects(enebaGraphQL("query { __typename }"), /credentials/);
+});
+
 test("cliente Eneba só repete queries em 401 e recusa redirecionamentos", async () => {
   const env = { ENEBA_ENV: "sandbox", ENEBA_AUTH_ID: randomUUID(), ENEBA_AUTH_SECRET: randomUUID() };
   let requests = 0;
@@ -1967,12 +2063,11 @@ function callbackFixture() {
 
 function productionFixture() {
   const env = {
-    ENEBA_ENV: "production", VERCEL_ENV: "production", ENEBA_PROD_ENABLED: "true",
-    ENEBA_PROD_DATABASE: "commercial", ENEBA_PROD_ATLAS_HOST: "sample.mongodb.net",
+    ENEBA_ENV: "production", VERCEL_ENV: "production",
     MONGODB_URI: "mongodb+srv://sample.mongodb.net/commercial",
-    ENEBA_PROD_AUTH_ID: randomUUID(), ENEBA_PROD_AUTH_SECRET: randomUUID(),
-    ENEBA_PROD_CALLBACK_TOKEN: randomUUID(), ENEBA_PROD_CALLBACKS: "true",
-    ENEBA_PROD_CALLBACK_URL: "https://example.invalid/api/eneba/declared-stock",
+    ENEBA_AUTH_ID: randomUUID(), ENEBA_AUTH_SECRET: randomUUID(),
+    ENEBA_CALLBACK_TOKEN: randomUUID(), ENEBA_CALLBACKS_ENABLED: "true",
+    BETTER_AUTH_URL: "https://example.invalid",
   };
   const account = route("../src/lib/eneba/account.ts", env, {});
   return { env, account, seller: account.productionSeller() };
@@ -1980,9 +2075,9 @@ function productionFixture() {
 
 test("Production exige configuração explícita, conta, cluster e base isolados", () => {
   const { env, account, seller } = productionFixture();
-  for (const change of [{ VERCEL_ENV: "preview" }, { ENEBA_PROD_ENABLED: "" },
-    { ENEBA_AUTH_ID: "sandbox" }, { ENEBA_PROD_ATLAS_HOST: "other.mongodb.net" },
-    { MONGODB_URI: "mongodb+srv://sample.mongodb.net/neonkeys-staging", ENEBA_PROD_DATABASE: "neonkeys-staging" }]) {
+  for (const change of [{ VERCEL_ENV: "preview" }, { ENEBA_ENV: "sandbox" },
+    { ENEBA_AUTH_ID: "" }, { ENEBA_AUTH_SECRET: "" },
+    { MONGODB_URI: "mongodb+srv://sample.mongodb.net/neonkeys-staging" }]) {
     assert.throws(() => account.productionSeller({ ...env, ...change }));
   }
   const link = { ...seller, productId: randomUUID(), auctionId: randomUUID() };
@@ -2015,13 +2110,16 @@ test("callback Production verifica o anúncio do vendedor, independentemente do 
     "@/src/lib/eneba/account": account, "next/server": { NextResponse: Response },
     "@/src/lib/eneba/callbacks": service,
   });
-  const send = (amount, token = env.ENEBA_PROD_CALLBACK_TOKEN) => POST(new Request(env.ENEBA_PROD_CALLBACK_URL, {
+  const send = (amount, token = env.ENEBA_CALLBACK_TOKEN) => POST(new Request(env.BETTER_AUTH_URL + "/api/eneba/declared-stock", {
     method: "POST", headers: { authorization: "Bearer " + token },
     body: JSON.stringify({ action: "RESERVE", orderId: randomUUID(), auctions: [{
       auctionId: game.eneba.auctionId, keyCount: 1, price: { amount, currency: "EUR" },
     }] }),
   }));
   assert.equal((await send(1300, randomUUID())).status, 401);
+  delete env.ENEBA_CALLBACKS_ENABLED;
+  assert.equal((await send(1300)).status, 401);
+  env.ENEBA_CALLBACKS_ENABLED = "true";
   assert.equal((await send(1300)).status, 503);
   assert.equal(receipts.length, 0);
   db.databaseName = seller.database;
@@ -2033,16 +2131,23 @@ test("callback Production verifica o anúncio do vendedor, independentemente do 
 test("cron Eneba só executa a fila com autenticação e opção explícita", async () => {
   const { env } = productionFixture();
   env.CRON_SECRET = randomUUID();
-  env.ENEBA_PROD_CRON = "true";
   let calls = 0;
   const { GET } = route("../app/api/cron/inventory/expire/route.ts", env, {
-    "@/src/lib/payments/paymentIntent": { reconcilePaymentBatch: async () => ({ failed: 0 }) },
+    "@/src/lib/payments/stripe": { livePayments: () => false },
+    "@/src/lib/payments/paymentIntent": { reconcilePaymentBatch: async () => assert.fail() },
     "@/src/lib/inventory/reservations": { recoverExpiredReservations: async () => ({ failed: 0 }) },
     "@/src/lib/eneba/stockQueue": { processStockQueue: () => ({ failed: calls++ }) },
   });
   const url = "https://example.invalid/";
   const request = new Request(url, { headers: { authorization: "Bearer " + env.CRON_SECRET } });
   assert.equal((await GET(new Request(url))).status, 401);
+  assert.equal((await GET(request)).status, 200);
+  assert.equal(calls, 0);
+  env.ENEBA_STOCK_SYNC_ENABLED = "true";
+  env.ENEBA_CALLBACKS_ENABLED = "false";
+  assert.equal((await GET(request)).status, 404);
+  assert.equal(calls, 0);
+  env.ENEBA_CALLBACKS_ENABLED = "true";
   assert.equal((await GET(request)).status, 200);
   assert.equal((await GET(request)).status, 503);
   assert.equal(calls, 2);
@@ -2135,7 +2240,7 @@ test("declaração manual começa a zero, recupera resposta perdida e permite re
   const service = route("../src/lib/eneba/declaration.ts", env, {
     "server-only": {}, "./account": account, "@/src/lib/mongodb": { getDb: () => db },
     "./client": { enebaGraphQL: async () => ({ P_apiCallbacks: ["RESERVATION", "PROVISION", "CANCELLATION"]
-      .map(t => ({ type: "DECLARED_STOCK_" + t, url: env.ENEBA_PROD_CALLBACK_URL })) }) },
+      .map(t => ({ type: "DECLARED_STOCK_" + t, url: env.BETTER_AUTH_URL + "/api/eneba/declared-stock" })) }) },
     "./registerCallback": {}, "./stock": { readListing: async () => ({ declaredStock }) },
     "./stockQueue": { writeDeclaration: async (target, value) => {
       assert.equal(target, id);
@@ -2295,7 +2400,8 @@ test("pagamento Stripe em processamento mantém a reserva e só a entrega altera
 });
 
 function stockFixture() {
-  const env = { ENEBA_AUTH_ID: "synthetic", ENEBA_ENV: "sandbox", ENEBA_ALLOW_SANDBOX_STOCK_SYNC: "true" };
+  const env = { ENEBA_AUTH_ID: "synthetic", ENEBA_ENV: "sandbox", ENEBA_STOCK_SYNC_ENABLED: "true",
+    MONGODB_URI: "mongodb+srv://sample.mongodb.net/isolated" };
   const mapping = { ...sandboxSeller, status: "published", syncEnabled: true,
     productId: randomUUID(), auctionId: randomUUID(), stockSync: { revision: 1, pending: true } };
   const product = { _id: input.productId, type: "Game", source: "manual", status: "active", eneba: mapping };
@@ -2321,7 +2427,7 @@ function stockFixture() {
       return { matchedCount: 1 };
     },
   };
-  const db = { databaseName: "neonkeys-staging", collection(name) {
+  const db = { databaseName: "isolated", collection(name) {
     if (name === "products") return store;
     assert.equal(name, "productkeys");
     return { async countDocuments(filter) {
@@ -2351,9 +2457,9 @@ function stockFixture() {
 
 test("fila desativada por omissão e bloqueada em Production ou noutra conta", async () => {
   const f = stockFixture();
-  delete f.env.ENEBA_ALLOW_SANDBOX_STOCK_SYNC;
+  delete f.env.ENEBA_STOCK_SYNC_ENABLED;
   await assert.rejects(f.processStockQueue());
-  f.env.ENEBA_ALLOW_SANDBOX_STOCK_SYNC = "true";
+  f.env.ENEBA_STOCK_SYNC_ENABLED = "true";
   f.env.VERCEL_ENV = "production";
   await assert.rejects(f.processStockQueue());
   f.env.VERCEL_ENV = "preview";
@@ -2431,7 +2537,7 @@ test("reserva Eneba recupera stock vencido na disputa sem libertar reservas de p
 });
 
 test("rota Eneba recusa Bearer inválido, ambiente Production e pedidos sem linhas", async () => {
-  const env = { ENEBA_ENV: "sandbox", ENEBA_AUTH_ID: "synthetic", ENEBA_CALLBACK_TOKEN: randomUUID() };
+  const env = { ENEBA_ENV: "sandbox", ENEBA_AUTH_ID: "synthetic", ENEBA_CALLBACKS_ENABLED: "true", ENEBA_CALLBACK_TOKEN: randomUUID() };
   const { POST } = route("../app/api/eneba/declared-stock/route.ts", env, {
     "@/src/lib/eneba/account": sellerAccount, "next/server": { NextResponse: Response },
     "@/src/lib/eneba/callbacks": callbacks,

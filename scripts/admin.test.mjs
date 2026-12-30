@@ -242,7 +242,7 @@ function importedGame(code = "latam") {
     ...region, allowedCountries: storedAllowedCountries(region),
     eneba: { imported: true, commercialApproved: false, environment: "production",
       status: "unpublished", syncEnabled: false, commercialStatus: "ACTIVE",
-      accountRef: accountRef("production", process.env.ENEBA_PROD_AUTH_ID || "example"),
+      accountRef: accountRef("production", process.env.ENEBA_AUTH_ID || "example"),
       auctionId: randomUUID(), productId: randomUUID(), drm: "steam", regionCodes: [code],
       identity: identity({ name, drm: { slug: "steam" }, type: { value: "GAME" }, regions: [{ code }] }),
       reviewReasons: ["edition", "missingContent", "verifyAssociation"] },

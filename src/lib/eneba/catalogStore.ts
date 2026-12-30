@@ -1,4 +1,5 @@
 import "server-only";
+import { nonProductionDatabase } from "@/src/lib/databaseScope";
 import { getDb, connectDB } from "@/src/lib/mongodb";
 import { demoScope } from "./catalogDemo";
 import type { CatalogStore, Destination } from "./catalogImport";
@@ -18,7 +19,7 @@ export function demoWritesAllowed() {
 export async function demoStore(persist = false): Promise<CatalogStore> {
   if (!demoAvailable() || (persist && !demoWritesAllowed())) throw new Error("Disabled");
   const db = await getDb();
-  if (db.databaseName !== "neonkeys-staging") throw new Error("Invalid destination");
+  if (db.databaseName !== nonProductionDatabase(process.env).database) throw new Error("Invalid destination");
   const documents = await db.collection("products").find({}, {
     projection: { name: 1, platform: 1, salePrice: 1, updatedAt: 1, eneba: 1 },
   }).toArray() as unknown as Destination[];

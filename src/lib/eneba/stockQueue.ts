@@ -1,8 +1,9 @@
 import "server-only";
+import { nonProductionDatabase } from "@/src/lib/databaseScope";
 import { randomUUID } from "node:crypto";
 import type { ObjectId } from "mongodb";
 import { getDb } from "@/src/lib/mongodb";
-import { accountRef, productionSeller } from "./account";
+import { accountRef, callbacksEnabled, productionSeller } from "./account";
 import { sellerStock, verifyListing, type SellerLink } from "./stock";
 import { enebaGraphQL } from "./client";
 
@@ -16,11 +17,10 @@ export function retryDelay(failures: number) {
 
 function allowed() {
   if (process.env.ENEBA_ENV === "production") {
-    return process.env.ENEBA_PROD_STOCK_SYNC === "true" && process.env.ENEBA_PROD_CALLBACKS === "true" &&
-      (process.env.ENEBA_PROD_CALLBACK_TOKEN?.length ?? 0) >= 32;
+    return process.env.ENEBA_STOCK_SYNC_ENABLED === "true" && callbacksEnabled(process.env);
   }
   return process.env.ENEBA_ENV === "sandbox" && process.env.VERCEL_ENV !== "production" &&
-    process.env.ENEBA_ALLOW_SANDBOX_STOCK_SYNC === "true";
+    process.env.ENEBA_STOCK_SYNC_ENABLED === "true";
 }
 
 async function remoteQuantity(auctionId: string, productId: string, link: SellerLink) {
@@ -81,7 +81,7 @@ async function runBatch(account: string, limit: number, transport: StockTranspor
   const db = await getDb();
   const seller = process.env.ENEBA_ENV === "production" ? productionSeller(process.env) : null;
   const environment = seller?.environment ?? "sandbox";
-  if (db.databaseName !== (seller?.database ?? "neonkeys-staging") || (seller && seller.accountRef !== account)) {
+  if (db.databaseName !== (seller?.database ?? nonProductionDatabase(process.env).database) || (seller && seller.accountRef !== account)) {
     throw new Error("Unexpected inventory database");
   }
   const products = db.collection("products");

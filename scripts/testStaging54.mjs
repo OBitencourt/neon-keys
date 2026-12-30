@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, appendFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
-import { getStagingUri } from "./testDatabase.mjs";
+import { testTarget } from "./testDatabase.mjs";
 import { load, pilotCatalog, persistPilot, verifyPilot } from "./stagingCatalog.ts";
 
 mongoose.set("autoIndex", false);
@@ -209,9 +209,9 @@ async function main() {
   const mode = process.argv[2];
   assert(process.argv.length === 3 && ["--preview", "--approved-staging-write"].includes(mode));
   assert(!process.env.VERCEL && !process.env.VERCEL_ENV && !process.env.CI);
-  assert(process.env.ENEBA_ENV === "sandbox" && process.env.ENEBA_ALLOW_SANDBOX_STOCK_SYNC !== "true" &&
+  assert(process.env.ENEBA_ENV === "sandbox" && process.env.ENEBA_STOCK_SYNC_ENABLED !== "true" &&
     process.env.ENEBA_ALLOW_SANDBOX_CREATION !== "true");
-  getStagingUri();
+  const { database } = testTarget();
   const { connectDB, client, db } = load("../src/lib/mongodb");
   const services = load("../src/lib/inventory/reservations");
   const { insertProductKeys } = load("../src/lib/inventory/addKey");
@@ -221,7 +221,7 @@ async function main() {
   try {
     step = "pré-verificação";
     await connectDB();
-    assert.equal(db.databaseName, "neonkeys-staging");
+    assert.equal(db.databaseName, database);
     assert.equal(mongoose.connection.getClient(), client);
     assert.equal(mongoose.get("autoIndex"), false);
     await checkIndexes(db);

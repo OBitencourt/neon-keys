@@ -20,6 +20,11 @@ async function main() {
     if (process.env.VERCEL_ENV || process.env.ENEBA_ENV !== "sandbox") throw new Error("Invalid staging scope");
     getStagingUri();
   } else productionSeller();
+  if (command === "register" && target === "--confirm-production") {
+    if (process.env.MONGODB_URI) throw new Error("Registration requires no database credentials");
+    const { configureAccount } = load("../src/lib/eneba/declaration");
+    return await configureAccount("register");
+  }
   mongoose.set("autoIndex", false);
   mongoose.set("autoCreate", false);
   const { client } = load("../src/lib/mongodb");
@@ -40,7 +45,6 @@ async function main() {
     }
     const { configureAccount, manageDeclaration } = load("../src/lib/eneba/declaration");
     if (command === "enable" && target === "--confirm-account-wide") return await configureAccount("enable");
-    if (command === "register" && target === "--confirm-production") return await configureAccount("register");
     if (["inspect", "zero", "rollback", "reconcile", "link"].includes(command)) {
       return await manageDeclaration(command, target);
     }

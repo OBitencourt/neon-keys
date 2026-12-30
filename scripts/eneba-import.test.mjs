@@ -353,7 +353,7 @@ test("editor bloqueia testes e aceita importação comercial aprovada sem stock 
   const { accountRef } = load("../src/lib/eneba/account.ts");
   local.name = "Example";
   local.eneba = { ...local.eneba, environment: "production", commercialApproved: false,
-    accountRef: accountRef("production", process.env.ENEBA_PROD_AUTH_ID || "example"),
+    accountRef: accountRef("production", process.env.ENEBA_AUTH_ID || "example"),
     productId: randomUUID(), auctionId: randomUUID() };
   assert.equal((await save({ status: "active" })).status, 409);
   assert.equal((await save({ status: "active", approveCommercial: true })).status, 200);

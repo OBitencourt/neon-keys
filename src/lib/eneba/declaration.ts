@@ -1,19 +1,15 @@
 import "server-only";
 import { z } from "zod";
-import { getDb } from "@/src/lib/mongodb";
-import { productionSeller } from "./account";
+import { callbacksEnabled, productionCallbackUrl, productionSeller } from "./account";
 import { enebaGraphQL } from "./client";
 import { readListing, type SellerLink } from "./stock";
 import { registerEnebaCallback } from "./registerCallback";
-import { writeDeclaration } from "./stockQueue";
 
 const types = ["DECLARED_STOCK_RESERVATION", "DECLARED_STOCK_PROVISION", "DECLARED_STOCK_CANCELLATION"] as const;
 
 async function callbacks(register = false) {
-  const url = process.env.ENEBA_PROD_CALLBACK_URL;
-  if (!url || process.env.ENEBA_PROD_CALLBACKS !== "true" ||
-      !/^https:\/\/[^/?#@]+\/api\/eneba\/declared-stock$/.test(url) ||
-      (process.env.ENEBA_PROD_CALLBACK_TOKEN?.length ?? 0) < 32) throw new Error("Missing callback configuration");
+  if (!callbacksEnabled()) throw new Error("Missing callback configuration");
+  const url = productionCallbackUrl();
   const { P_apiCallbacks: existing } = await enebaGraphQL<{
     P_apiCallbacks: { type: string; url: string }[];
   }>("query Callbacks { P_apiCallbacks { type url } }");
@@ -54,6 +50,9 @@ export async function manageDeclaration(operation: Operation, auctionId: string)
   if (process.env.VERCEL || !z.uuid().safeParse(auctionId).success ||
       (operation !== "inspect" && (process.env.ENEBA_PROD_OPERATION !== operation ||
         process.env.ENEBA_PROD_AUCTION_ID !== auctionId))) throw new Error("Listing operation disabled");
+  // O registo de callbacks não deve carregar o cliente MongoDB.
+  const { getDb } = await import("@/src/lib/mongodb");
+  const { writeDeclaration } = await import("./stockQueue");
   const db = await getDb();
   if (db.databaseName !== seller.database) throw new Error("Unexpected inventory database");
   const products = db.collection("products");

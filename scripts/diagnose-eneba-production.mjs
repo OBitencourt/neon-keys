@@ -17,8 +17,8 @@ const CLIENT_HASH = "0a46b003b11ef18ab3985aac7a2d66e9b7aab44b87bc836ed1cfbe9ac03
 export function checkConfig(env) {
   return {
     sandbox: env.ENEBA_ENV === "sandbox",
-    authEndpoint: env.ENEBA_PROD_AUTH_URL === AUTH_URL,
-    graphqlEndpoint: [API_URL, API_URL.slice(0, -1)].includes(env.ENEBA_PROD_GRAPHQL_URL),
+    authEndpoint: !env.ENEBA_PROD_AUTH_URL || env.ENEBA_PROD_AUTH_URL === AUTH_URL,
+    graphqlEndpoint: !env.ENEBA_PROD_GRAPHQL_URL || [API_URL, API_URL.slice(0, -1)].includes(env.ENEBA_PROD_GRAPHQL_URL),
     client: createHash("sha256").update(env.ENEBA_PROD_CLIENT_ID ?? "").digest("hex") === CLIENT_HASH,
     credentials: Boolean(env.ENEBA_PROD_AUTH_ID?.trim() && env.ENEBA_PROD_AUTH_SECRET?.trim()),
     distinct: env.ENEBA_PROD_AUTH_ID !== env.ENEBA_AUTH_ID &&

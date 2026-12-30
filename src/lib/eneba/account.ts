@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { isIP } from "node:net";
+import { productionDatabase } from "../databaseScope";
 
 // Identificador local da credencial de vendedor. Uma rotação do Auth ID
 // exige reconciliação explícita. Nunca guardar o Auth ID no Product.
@@ -12,21 +14,33 @@ export function matchesSandbox(mapping: { environment?: string; accountRef?: str
   return Boolean(account && mapping?.environment === "sandbox" && mapping.accountRef === account);
 }
 
-// Sem valores por omissão para a conta comercial, nem reutilização dos segredos da Sandbox.
 export function productionSeller(env = process.env) {
-  const account = accountRef("production", env.ENEBA_PROD_AUTH_ID);
-  const database = env.ENEBA_PROD_DATABASE;
-  let uri: URL;
-  try { uri = new URL(env.MONGODB_URI ?? ""); } catch { throw new Error("Invalid production database"); }
-  if (env.VERCEL_ENV !== "production" || env.ENEBA_ENV !== "production" ||
-      env.ENEBA_PROD_ENABLED !== "true" || !account || !env.ENEBA_PROD_AUTH_SECRET?.trim() ||
-      env.ENEBA_AUTH_ID || env.ENEBA_AUTH_SECRET || env.ENEBA_CALLBACK_TOKEN ||
-      !database || !/^[a-zA-Z0-9_-]+$/.test(database) || /staging/i.test(database) ||
-      uri.protocol !== "mongodb+srv:" || !uri.hostname.endsWith(".mongodb.net") ||
-      uri.hostname !== env.ENEBA_PROD_ATLAS_HOST || uri.pathname !== "/" + database) {
+  const account = accountRef("production", env.ENEBA_AUTH_ID);
+  if (env.ENEBA_ENV !== "production" || env.VERCEL_ENV !== "production" ||
+      !account || !env.ENEBA_AUTH_SECRET?.trim()) {
     throw new Error("Invalid Eneba production scope");
   }
+  // O operador de registo não recebe credenciais Atlas nem pode validar uma base.
+  const registerOnly = !env.VERCEL && !env.CI && !env.MONGODB_URI && env.ENEBA_PROD_OPERATION === "register";
+  const database = registerOnly ? "" : productionDatabase(env).database;
   return { environment: "production" as const, accountRef: account, database };
+}
+
+export function callbacksEnabled(env = process.env) {
+  const token = env.ENEBA_CALLBACK_TOKEN;
+  return env.ENEBA_CALLBACKS_ENABLED === "true" && !!token?.trim() && token.length <= 255 &&
+    (env.ENEBA_ENV === "production" ? env.VERCEL_ENV === "production" && token.length >= 32
+      : env.ENEBA_ENV === "sandbox" && env.VERCEL_ENV !== "production");
+}
+
+export function productionCallbackUrl(env = process.env) {
+  const origin = env.BETTER_AUTH_URL;
+  if (!origin || !/^https:\/\/[^\s/?#@\\]+\/?$/.test(origin)) throw new Error("Invalid callback origin");
+  const url = new URL(origin);
+  if (url.port || !url.hostname.includes(".") || isIP(url.hostname) || url.hostname.endsWith(".vercel.app")) {
+    throw new Error("Invalid callback origin");
+  }
+  return new URL("/api/eneba/declared-stock", url).href;
 }
 
 export function canActivateImport(mapping?: { environment?: string; accountRef?: string;
@@ -37,7 +51,7 @@ export function canActivateImport(mapping?: { environment?: string; accountRef?:
   }
   // Visibilidade local de metadados importados. O Preview não precisa de credenciais comerciais.
   if (mapping.imported && mapping.status === "unpublished" && mapping.syncEnabled === false) {
-    const seller = accountRef("production", process.env.ENEBA_PROD_AUTH_ID);
+    const seller = process.env.ENEBA_ENV === "production" ? accountRef("production", process.env.ENEBA_AUTH_ID) : null;
     return seller ? mapping.accountRef === seller : process.env.VERCEL_ENV !== "production";
   }
   try {

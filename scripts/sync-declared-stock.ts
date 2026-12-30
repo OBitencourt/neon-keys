@@ -5,7 +5,7 @@ import { getStagingUri } from "./testDatabase.mjs";
 
 async function main() {
   if (process.argv[2] !== "--sandbox" || process.env.VERCEL || process.env.CI ||
-      process.env.ENEBA_ALLOW_SANDBOX_STOCK_SYNC !== "true") throw new Error("Disabled");
+      process.env.ENEBA_STOCK_SYNC_ENABLED !== "true") throw new Error("Disabled");
   getStagingUri();
   const load = createJiti(import.meta.url, { tsconfigPaths: true, tryNative: false,
     virtualModules: { "server-only": createRequire(import.meta.url)("server-only") } });

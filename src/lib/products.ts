@@ -2,7 +2,7 @@
 import "server-only";
 
 import { Types } from "mongoose";
-import { connectDB } from "@/src/lib/mongodb";
+import { connectDB, db } from "@/src/lib/mongodb";
 
 import { ProductModel } from "@/src/models/product";
 import { availableQuantities } from "@/src/lib/inventory/availability";
@@ -79,6 +79,7 @@ function getStockQuantities(products: ProductRow[]) {
 }
 
 export async function getCartProducts(ids: string[], requested?: number[]) {
+  if (!db) return [];
   await connectDB();
   const products: ProductRow[] = await ProductModel.find({
     _id: { $in: ids }, type: "Game", status: "active", source: "manual",
@@ -94,6 +95,7 @@ export async function getCartProducts(ids: string[], requested?: number[]) {
 
 // Busca todos os produtos ativos.
 export async function getProducts(view: "home" | "shop" = "home"): Promise<Product[]> {
+  if (!db) return [];
   await connectDB();
 
   const products = (await ProductModel.find({
@@ -118,7 +120,7 @@ export async function getProducts(view: "home" | "shop" = "home"): Promise<Produ
 export async function getProductById(
   id: string,
 ): Promise<Product | null> {
-  if (!Types.ObjectId.isValid(id)) return null;
+  if (!db || !Types.ObjectId.isValid(id)) return null;
 
   await connectDB();
 

@@ -1,3 +1,4 @@
+import { testTarget } from "./testDatabase.mjs";
 import assert from "node:assert/strict";
 import type { Db } from "mongodb";
 import { Types, type ClientSession } from "mongoose";
@@ -15,7 +16,7 @@ const { demoScope }: typeof import("@/src/lib/eneba/catalogDemo") = load("../src
 const { previewContent }: typeof import("@/src/lib/admin/steam") = load("../src/lib/admin/steam");
 
 export async function pilotCatalog(db: Db) {
-  assert.equal(db.databaseName, "neonkeys-staging");
+  assert.equal(db.databaseName, testTarget().database);
   const { rows, scope } = await readSellerCatalog({}) as { rows: Listing[]; scope: Scope };
   const existing = await db.collection("products").find({}, {
     projection: { name: 1, platform: 1, salePrice: 1, eneba: 1, steamAppId: 1 },

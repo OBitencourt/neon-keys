@@ -1,4 +1,5 @@
 import "server-only";
+import { nonProductionDatabase } from "@/src/lib/databaseScope";
 import { z } from "zod";
 import { getDb, connectDB } from "@/src/lib/mongodb";
 import { ProductModel } from "@/src/models/product";
@@ -37,8 +38,8 @@ export async function commercialCatalog(apply = false, auctionId?: string) {
 // Operação local de metadados. Sem cliente comercial de escrita nem atualização de produtos existentes.
 export async function stagingCatalog(rows: Listing[], scope: Scope) {
   if (process.env.VERCEL || process.env.VERCEL_ENV || process.env.CI ||
-      process.env.ENEBA_ENV !== "sandbox" || process.env.ENEBA_PROD_ENABLED === "true" ||
-      scope.environment !== "production" || (await getDb()).databaseName !== "neonkeys-staging") {
+      process.env.ENEBA_ENV !== "sandbox" ||
+      scope.environment !== "production" || (await getDb()).databaseName !== nonProductionDatabase(process.env).database) {
     throw new Error("Invalid staging import");
   }
   return persistCatalog(rows, scope, true, true);

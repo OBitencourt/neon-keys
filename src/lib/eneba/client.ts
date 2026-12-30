@@ -1,8 +1,8 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import { productionSeller } from "./account";
+import { callbacksEnabled, productionSeller } from "./account";
 
-const ENEBA_CLIENT_ID =
+const SANDBOX_CLIENT_ID =
   "917611c2-70a5-11e9-00c4-ee691bb8bfaa";
 
 const SANDBOX_URL = "https://api-sandbox.eneba.com";
@@ -36,14 +36,14 @@ let tokenScope = "";
 function getConfig() {
   if (process.env.ENEBA_ENV === "production") {
     productionSeller(process.env);
-    const clientId = process.env.ENEBA_PROD_CLIENT_ID;
+    const clientId = process.env.ENEBA_CLIENT_ID;
     if (!clientId || createHash("sha256").update(clientId).digest("hex") !==
         "0a46b003b11ef18ab3985aac7a2d66e9b7aab44b87bc836ed1cfbe9ac0342f3a") {
       throw new Error("Invalid production client");
     }
     return {
       authUrl: "https://user.eneba.com/oauth/token", apiUrl: "https://api.eneba.com/",
-      clientId, authId: process.env.ENEBA_PROD_AUTH_ID!, authSecret: process.env.ENEBA_PROD_AUTH_SECRET!,
+      clientId, authId: process.env.ENEBA_AUTH_ID!, authSecret: process.env.ENEBA_AUTH_SECRET!,
     };
   }
   if (process.env.ENEBA_ENV !== "sandbox" || process.env.VERCEL_ENV === "production") {
@@ -53,12 +53,13 @@ function getConfig() {
   const authId = process.env.ENEBA_AUTH_ID;
   const authSecret = process.env.ENEBA_AUTH_SECRET;
 
-  if (!authId || !authSecret) {
+  const clientId = process.env.ENEBA_CLIENT_ID || SANDBOX_CLIENT_ID;
+  if (!authId || !authSecret || clientId !== SANDBOX_CLIENT_ID) {
     throw new Error("Eneba credentials are not configured");
   }
 
   return {
-    authUrl: SANDBOX_URL + "/oauth/token", apiUrl: SANDBOX_URL + "/graphql/", clientId: ENEBA_CLIENT_ID,
+    authUrl: SANDBOX_URL + "/oauth/token", apiUrl: SANDBOX_URL + "/graphql/", clientId,
     authId,
     authSecret,
   };
@@ -187,10 +188,10 @@ export async function enebaGraphQL<T>(
   if (process.env.ENEBA_ENV === "production" && !read) {
     const match = /^\s*mutation\s+(\w+)/.exec(query)?.[1];
     const operator = !process.env.VERCEL && process.env.ENEBA_PROD_OPERATION;
-    if (!(match === "SetStock" && (process.env.ENEBA_PROD_STOCK_SYNC === "true" ||
-          operator === "zero" || operator === "rollback")) &&
+    const sync = process.env.ENEBA_STOCK_SYNC_ENABLED === "true" && callbacksEnabled(process.env);
+    if (!(match === "SetStock" && (sync || operator === "zero" || operator === "rollback")) &&
         !(match === "EnableDeclaredStock" && operator === "enable") &&
-        !(match === "RegisterCallback" && operator === "register")) {
+        !(match === "RegisterCallback" && operator === "register" && callbacksEnabled(process.env))) {
       throw new Error("Eneba production mutation disabled");
     }
   }

@@ -1,4 +1,4 @@
-import { accountRef, productionSeller } from "@/src/lib/eneba/account";
+import { accountRef, callbacksEnabled, productionSeller } from "@/src/lib/eneba/account";
 import { callbackSchema, processCallback } from "@/src/lib/eneba/callbacks";
 import { NextRequest, NextResponse } from "next/server";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -31,13 +31,15 @@ export async function POST(request: NextRequest) {
   // 1. Autenticação do callback
   const production = process.env.ENEBA_ENV === "production";
   let account: string | null = null;
-  if (production && process.env.ENEBA_PROD_CALLBACKS === "true" &&
-      (process.env.ENEBA_PROD_CALLBACK_TOKEN?.length ?? 0) >= 32) {
+  if (!callbacksEnabled(process.env) || !isAuthorized(request, process.env.ENEBA_CALLBACK_TOKEN)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  if (production) {
     try { account = productionSeller().accountRef; } catch { account = null; }
-  } else if (process.env.ENEBA_ENV === "sandbox" && process.env.VERCEL_ENV !== "production") {
+  } else {
     account = accountRef("sandbox", process.env.ENEBA_AUTH_ID);
   }
-  if (!account || !isAuthorized(request, production ? process.env.ENEBA_PROD_CALLBACK_TOKEN : process.env.ENEBA_CALLBACK_TOKEN)) {
+  if (!account) {
     return NextResponse.json(
       { error: "Unauthorized" },
       { status: 401 },

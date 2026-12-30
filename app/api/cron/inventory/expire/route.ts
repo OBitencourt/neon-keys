@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { recoverExpiredReservations } from "@/src/lib/inventory/reservations";
+import { livePayments } from "@/src/lib/payments/stripe";
 import { reconcilePaymentBatch } from "@/src/lib/payments/paymentIntent";
 import { processStockQueue } from "@/src/lib/eneba/stockQueue";
 
@@ -12,7 +13,6 @@ function digest(value: string) {
 
 export async function GET(request: Request) {
   const secret = process.env.CRON_SECRET;
-  // Nunca executar uma varredura global na staging partilhada.
   if (process.env.VERCEL_ENV !== "production" || !secret) {
     return new Response(null, { status: 404 });
   }
@@ -22,14 +22,15 @@ export async function GET(request: Request) {
   }
 
   try {
-    if (process.env.ENEBA_PROD_CRON === "true" && process.env.ENEBA_ENV !== "production") {
+    const sync = process.env.ENEBA_STOCK_SYNC_ENABLED === "true";
+    if (sync && (process.env.ENEBA_ENV !== "production" || process.env.ENEBA_CALLBACKS_ENABLED !== "true")) {
       return new Response(null, { status: 404 });
     }
-    const stock = process.env.ENEBA_PROD_CRON === "true" ? await processStockQueue(25) : undefined;
+    const stock = sync ? await processStockQueue(25) : undefined;
     const result = await recoverExpiredReservations();
-    const payments = await reconcilePaymentBatch();
+    const payments = livePayments() ? await reconcilePaymentBatch() : undefined;
     return Response.json({ ...result, payments, stock }, {
-      status: result.failed || payments.failed || stock?.failed ? 503 : 200,
+      status: result.failed || payments?.failed || stock?.failed ? 503 : 200,
       headers: { "Cache-Control": "no-store" },
     });
   } catch {

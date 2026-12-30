@@ -1,55 +1,45 @@
 import mongoose from "mongoose";
 import { MongoClient } from "mongodb";
-
-const uri = process.env.MONGODB_URI;
-
-if (!uri) {
-  throw new Error("MONGODB_URI is required");
-}
+import { nonProductionTarget, productionDatabase } from "./databaseScope";
 
 declare global {
-  var mongoClient: MongoClient | undefined;
+  var neonMongo: { uri: string; client: MongoClient } | undefined;
 }
 
-export const client = global.mongoClient ?? new MongoClient(uri);
-export const db = client.db();
-
-// Validar antes de qualquer ligação, incluindo as consultas do Better Auth.
-const isStaging =
-  process.env.VERCEL_ENV === "preview" || process.env.NODE_ENV === "development";
-
-if (
-  isStaging &&
-  (db.databaseName !== "neonkeys-staging" ||
-    !client.options.srvHost?.endsWith(".mongodb.net"))
-) {
-  throw new Error("Development and Preview require the shared Atlas staging database");
+function configuredClient() {
+  const production = process.env.VERCEL_ENV === "production";
+  // Sem destino independente, nem o Better Auth recebe um cliente no Preview/local.
+  const target = production ? productionDatabase(process.env) : nonProductionTarget(process.env);
+  if (!target) return null;
+  const { database, host } = target;
+  const uri = process.env.MONGODB_URI!;
+  const client = !production && global.neonMongo?.uri === uri ? global.neonMongo.client : new MongoClient(uri);
+  if (client.db().databaseName !== database || client.options.srvHost !== host) {
+    throw new Error("Unexpected MongoDB destination");
+  }
+  if (!production) global.neonMongo = { uri, client };
+  return client;
 }
 
-if (
-  process.env.VERCEL_ENV === "production" &&
-  db.databaseName === "neonkeys-staging"
-) {
-  throw new Error("Production requires a separate database");
-}
-
-if (process.env.NODE_ENV !== "production") {
-  global.mongoClient = client;
-}
+export const client = configuredClient();
+export const db = client?.db();
 
 // Para o Better Auth e queries diretas
 export async function getDb() {
+  if (!client || !db) throw new Error("Database access disabled in this environment");
   await client.connect();
   return db;
 }
 
 // Para os modelos Mongoose: liga o Mongoose a este mesmo cliente
 export async function connectDB() {
-  await client.connect();
+  if (!client) throw new Error("Database access disabled in this environment");
+  const database = await getDb();
 
   if (mongoose.connection.readyState === 0) {
     mongoose.connection.setClient(client);
+  } else if (mongoose.connection.getClient() !== client) {
+    throw new Error("Unexpected Mongoose client");
   }
-
-  return db;
+  return database;
 }

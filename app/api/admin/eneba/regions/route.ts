@@ -21,6 +21,7 @@ export async function POST(request: Request) {
     return new Response(null, { status: 400 });
   }
 
+  if (!client) return new Response(null, { status: 503 });
   const products = (await getDb()).collection("products");
   // Apenas rascunhos sem configuração local. Uma alteração concorrente invalida o lote.
   try {

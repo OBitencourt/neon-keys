@@ -70,7 +70,7 @@ async function matchLines(auctions: z.infer<typeof auction>[], account: string, 
 // identificadores, linhas e preço confirmado. As chaves ficam em ProductKey.
 export async function processCallback(body: Callback, account: string, environment: "production" | "sandbox" = "sandbox") {
   const seller = environment === "production" ? productionSeller() : null;
-  if (seller ? seller.accountRef !== account || process.env.ENEBA_PROD_CALLBACKS !== "true"
+  if (seller ? seller.accountRef !== account || process.env.ENEBA_CALLBACKS_ENABLED !== "true"
     : process.env.VERCEL_ENV === "production" || process.env.ENEBA_ENV === "production") {
     throw new Error("Invalid callback scope");
   }
