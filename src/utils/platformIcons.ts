@@ -1,10 +1,7 @@
 export const PLATFORM_ICONS: Record<string, string> = {
   Steam: "/icon-steam.svg",
-  Xbox: "/icon-xbox.png",
-  "Epic Games": "/icon-epic.png",
-  PlayStation: "/icon-playstation.png",
-  PSN: "/icon-playstation.png",
-  Nintendo: "/icon-nintendo.png",
+  Xbox: "/xbox3.png",
+  "Epic Games": "/epicgames1.png",
 };
 
-export const DEFAULT_PLATFORM_ICON = "/icon-default-platform.png";
+export const DEFAULT_PLATFORM_ICON = "/header-bag-icon.svg";

@@ -6,26 +6,15 @@ import WhyChooseUs from "@/src/sections/main/whychooseus";
 
 const quickFacts = [
   { icon: "/gradient-email.svg", label: "Email Us", value: "support@neon-keys.com", isEmail: true },
-  { icon: "/gradient-clock.svg", label: "Response Time", value: "24h or less" },
-  { icon: "/gradient-headset.svg", label: "Live Support", value: "24/7 Available" },
+
 ];
 
 const contactCards = [
   {
     icon: "/gradient-email-2.svg",
     title: "Email Support",
-    description: "We usually reply within 24 hours.",
-  },
-  {
-    icon: "/gradient-headset.svg",
-    title: "Live Chat",
-    description: "Available 24/7 on our website. Get instant help from our team.",
-  },
-  {
-    icon: "/gradient-discord.svg",
-    title: "Discord Community",
-    description: "Join our Discord server and get help from our community.",
-    cta: "JOIN DISCORD",
+    description: "Include your order reference when contacting us.",
+    email: "support@neon-keys.com",
   },
   {
     icon: "/gradient-region.svg",
@@ -42,12 +31,6 @@ export default function ContactPage() {
 
   function handleChange(field: keyof typeof form, value: string) {
     setForm((prev) => ({ ...prev, [field]: value }));
-  }
-
-  function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    // TODO: enviar o formulário pra sua API / serviço de e-mail
-    console.log(form);
   }
 
   return (
@@ -102,7 +85,8 @@ export default function ContactPage() {
           <div className="rounded-3xl bg-black p-8">
             <h2 className="text-neon-white text-4xl font-bold mb-6">Send us a message</h2>
 
-            <form onSubmit={handleSubmit} className="flex flex-col gap-5">
+            <fieldset disabled className="flex min-w-0 flex-col gap-5">
+              <p className="text-sm text-neon-gray">This form is unavailable. Please use the email link above.</p>
               <div>
                 <label className="text-neon-white text-sm font-medium block mb-2">Your name</label>
                 <input
@@ -155,13 +139,13 @@ export default function ContactPage() {
               </div>
 
               <button
-                type="submit"
-                className="flex items-center justify-center gap-3 bg-neon-gradient text-neon-white font-bold text-md tracking-wide rounded-xl py-3.5 hover:opacity-90 transition-opacity"
+                type="button"
+                className="flex items-center justify-center gap-3 disabled:opacity-50 disabled:cursor-not-allowed bg-neon-gradient text-neon-white font-bold text-md tracking-wide rounded-xl py-3.5 hover:opacity-90 transition-opacity"
               >
                 <Image src="/white-send.svg" alt="Enviar" width={20} height={20} />
                 SEND MESSAGE
               </button>
-            </form>
+            </fieldset>
           </div>
         </div>
         <div>
@@ -183,14 +167,7 @@ export default function ContactPage() {
                         {card.email}
                       </a>
                     )}
-                    {card.cta && (
-                      <div className="bg-neon-gradient inline-block rounded-xl p-[1.5px] mt-3">
-                        <button className="flex items-center gap-3 bg-black text-neon-white text-sm font-bold tracking-wide rounded-xl px-4 py-2 hover:bg-neon-white/5 transition-colors">
-                          {card.cta} 
-                          <Image src="/white-arrow-right.svg" alt="Seta" width={16} height={20} />
-                        </button>
-                      </div>
-                    )}
+
                   </div>
                 </div>
               </div>

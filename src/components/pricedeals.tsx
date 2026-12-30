@@ -1,37 +1,40 @@
 "use client";
 
 import useEmblaCarousel from "embla-carousel-react";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import ProductCard from "../components/productcard";
-import { mockProducts } from "../mocks/mockProducts";
+import type { Product } from "../types/product";
 
 interface PriceDealsProps {
+  products: Product[];
   maxPrice: number;
   minPrice?: number;
   title?: string;
   limit?: number;
 }
 
+const mobileQuery = "(max-width: 639px)";
+
+function subscribeToViewport(notify: () => void) {
+  const media = window.matchMedia(mobileQuery);
+  media.addEventListener("change", notify);
+  return () => media.removeEventListener("change", notify);
+}
+
 function useIsMobile() {
-  const [isMobile, setIsMobile] = useState<boolean | null>(null);
-
-  useEffect(() => {
-    const mql = window.matchMedia("(max-width: 639px)");
-    setIsMobile(mql.matches);
-
-    const handler = (e: MediaQueryListEvent) => setIsMobile(e.matches);
-    mql.addEventListener("change", handler);
-    return () => mql.removeEventListener("change", handler);
-  }, []);
-
-  return isMobile;
+  return useSyncExternalStore<boolean | null>(
+    subscribeToViewport,
+    () => window.matchMedia(mobileQuery).matches,
+    () => null,
+  );
 }
 
 export default function PriceDeals({
   maxPrice,
   minPrice = 0,
   title,
-  limit,
+  limit = 12,
+  products
 }: PriceDealsProps) {
   const isMobile = useIsMobile();
 
@@ -42,15 +45,17 @@ export default function PriceDeals({
   });
 
   const deals = useMemo(() => {
-    const filtered = mockProducts.filter((p) => {
+    const filtered = products.filter((p) => {
       const aboveMin =
         minPrice === 0 ? p.price >= minPrice : p.price > minPrice;
+
       return aboveMin && p.price <= maxPrice;
     });
-    return limit ? filtered.slice(0, limit) : filtered;
-  }, [minPrice, maxPrice, limit]);
 
-  const sectionTitle = `ATÉ R$${maxPrice}`;
+    return limit ? filtered.slice(0, limit) : filtered;
+  }, [products, minPrice, maxPrice, limit]);
+
+  const sectionTitle = title ?? (minPrice ? `€${minPrice} – €${maxPrice}` : `UP TO €${maxPrice}`);
 
   if (deals.length === 0) return null;
 

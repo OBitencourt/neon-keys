@@ -1,11 +1,12 @@
 "use client";
 
+import { GameImage } from "@/src/components/gameImage";
 import Image from "next/image";
 import Link from "next/link";
 import useEmblaCarousel from "embla-carousel-react";
 import Autoplay from "embla-carousel-autoplay";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { mockProducts } from "../../mocks/mockProducts";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import { stockLabel } from "@/src/utils/availability";
 import type { Product } from "../../types/product";
 import { formatPrice, getDiscountPercent } from "../../utils/priceFunctions";
 import { getProductUrl } from "../../utils/slug";
@@ -14,42 +15,43 @@ import {
   DEFAULT_PLATFORM_ICON,
 } from "../../utils/platformIcons";
 
-const heroProducts: Product[] = [...mockProducts]
-  .sort((a, b) => b.rating - a.rating)
-  .slice(0, 5);
+export default function HeroSection({ products }: { products: Product[] }) {
+  const heroProducts = useMemo(
+    () => [...products].sort((a, b) => b.rating - a.rating).slice(0, 5),
+    [products],
+  );
 
-export default function HeroSection() {
-  // useRef para o plugin não ser recriado a cada render
-  const autoplay = useRef(
+  const [autoplay] = useState(() =>
     Autoplay({
       delay: 3500,
       stopOnInteraction: false, // continua depois de arrastar / clicar nas setas
       stopOnMouseEnter: true, // pausa com o rato por cima (desktop)
-    })
+    }),
   );
 
   const [emblaRef, emblaApi] = useEmblaCarousel(
     { loop: true, align: "center" },
-    [autoplay.current]
+    [autoplay],
   );
 
-  const [selectedIndex, setSelectedIndex] = useState(0);
-
-  const onSelect = useCallback(() => {
-    if (!emblaApi) return;
-    setSelectedIndex(emblaApi.selectedScrollSnap());
+  const subscribe = useCallback((notify: () => void) => {
+    emblaApi?.on("select", notify);
+    emblaApi?.on("reInit", notify);
+    return () => {
+      emblaApi?.off("select", notify);
+      emblaApi?.off("reInit", notify);
+    };
   }, [emblaApi]);
 
-  useEffect(() => {
-    if (!emblaApi) return;
-    onSelect();
-    emblaApi.on("select", onSelect);
-    emblaApi.on("reInit", onSelect);
-    return () => {
-      emblaApi.off("select", onSelect);
-      emblaApi.off("reInit", onSelect);
-    };
-  }, [emblaApi, onSelect]);
+  const selectedIndex = useSyncExternalStore(
+    subscribe,
+    () => emblaApi?.selectedScrollSnap() ?? 0,
+    () => 0,
+  );
+
+  if (heroProducts.length === 0) {
+    return null;
+  }
 
   return (
     <div className="relative w-full px-2 py-6 sm:px-8 sm:py-10">
@@ -66,6 +68,7 @@ export default function HeroSection() {
         </div>
       </div>
 
+      {heroProducts.length > 1 && <>
       {/* Seta anterior */}
       <div className="bg-neon-gradient absolute left-1 top-1/2 z-10 -translate-y-1/2 rounded-full p-0.5 sm:left-4 lg:left-20">
         <button
@@ -99,6 +102,7 @@ export default function HeroSection() {
           />
         </button>
       </div>
+      </>}
     </div>
   );
 }
@@ -112,7 +116,6 @@ function HeroSlide({
 }) {
   const {
     name,
-    image,
     price,
     originalPrice,
     description,
@@ -123,6 +126,9 @@ function HeroSlide({
   const discount = getDiscountPercent(price, originalPrice);
   const iconSrc = PLATFORM_ICONS[platform] || DEFAULT_PLATFORM_ICON;
 
+  const bannerImage =
+    product.heroImage || product.gallery?.[0] || product.image;
+
   return (
     <Link
       href={getProductUrl(product)}
@@ -130,17 +136,18 @@ function HeroSlide({
         isActive ? "scale-100 opacity-100" : "scale-95 opacity-40"
       }`}
     >
-      {image ? (
-        <Image
-          src={image}
-          alt={name}
+      {bannerImage ? (
+        <GameImage
+          src={bannerImage}
+          alt={product.name}
           fill
-          className="rounded-2xl object-cover"
+          priority={isActive}
+          sizes="(max-width: 640px) 88vw, (max-width: 1024px) 75vw, 65vw"
+          className="rounded-2xl object-cover object-center"
         />
       ) : (
         <div className="flex h-full w-full items-center justify-center rounded-2xl bg-neon-gray/10 text-neon-gray">
-          Capa do jogo (placeholder)
-          {platform}
+          Game artwork unavailable
         </div>
       )}
 
@@ -164,22 +171,24 @@ function HeroSlide({
       )}
 
       {/* Avaliações */}
-      <div className="absolute right-3 top-3 inline-flex items-center overflow-hidden rounded-lg border border-zinc-500 bg-black/90 font-sans text-neon-white sm:right-4 sm:top-4">
-        <div className="flex items-center gap-1.5 px-2 py-1 sm:gap-2 sm:border-r sm:border-zinc-500 sm:px-3 sm:py-1.5">
-          <Image
-            src="/star-gradient.svg"
-            alt="Estrela"
-            width={20}
-            height={20}
-            className="h-4 w-4 sm:h-6 sm:w-6"
-          />
-          <span className="text-xs font-semibold sm:text-sm">{rating}</span>
-        </div>
+      {reviewsCount > 0 && (
+        <div className="absolute right-3 top-3 inline-flex items-center overflow-hidden rounded-lg border border-zinc-500 bg-black/90 font-sans text-neon-white sm:right-4 sm:top-4">
+          <div className="flex items-center gap-1.5 px-2 py-1 sm:gap-2 sm:border-r sm:border-zinc-500 sm:px-3 sm:py-1.5">
+            <Image
+              src="/star-gradient.svg"
+              alt="Estrela"
+              width={20}
+              height={20}
+              className="h-4 w-4 sm:h-6 sm:w-6"
+            />
+            <span className="text-xs font-semibold sm:text-sm">{rating}</span>
+          </div>
 
-        <div className="hidden px-3 py-1.5 text-sm font-semibold sm:block">
-          {(reviewsCount / 1000).toFixed(1)}K avaliações
+          <div className="hidden px-3 py-1.5 text-sm font-semibold sm:block">
+            {reviewsCount} reviews
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Conteúdo inferior */}
       <div className="absolute bottom-0 left-0 w-full p-4 sm:p-6 lg:p-10">
@@ -193,10 +202,7 @@ function HeroSlide({
 
         {/* Alterações aplicadas no container dos botões/preço */}
         <div className="mt-3 flex items-center justify-between gap-2 sm:mt-2 sm:gap-4">
-          <button
-            type="button"
-            className="bg-neon-gradient shrink-0 flex items-center justify-center gap-2 rounded-md px-3 py-2 text-xs font-medium text-neon-white whitespace-nowrap transition-opacity hover:opacity-90 sm:gap-6 sm:px-6 sm:py-3 sm:text-lg"
-          >
+          {stockLabel(product) && <span className="bg-neon-gradient flex items-center justify-center gap-2 rounded-md px-2 py-2 text-xs font-medium text-neon-white whitespace-nowrap transition-opacity hover:opacity-90 sm:gap-3 sm:px-4 sm:py-3 sm:text-base">
             <Image
               src="/shopping-cart-white.svg"
               alt="Carrinho de compras"
@@ -204,11 +210,11 @@ function HeroSlide({
               height={24}
               className="h-4 w-4 shrink-0 sm:h-6 sm:w-6"
             />
-            <span>Comprar Agora</span>
-          </button>
+            <span>{stockLabel(product)}</span>
+          </span>}
 
           <div className="shrink-0 text-right">
-            {originalPrice && (
+            {discount !== null && originalPrice && (
               <span className="block text-xs text-neon-gray line-through sm:text-lg">
                 {formatPrice(originalPrice)}
               </span>

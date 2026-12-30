@@ -1,4 +1,4 @@
-import { OrderStatus } from "@/src/types/order";
+import { statusLabels, type OrderStatus } from "@/src/types/order";
 import Image from "next/image";
 
 export function StatusBadge({ status }: { status: OrderStatus }) {
@@ -11,11 +11,11 @@ export function StatusBadge({ status }: { status: OrderStatus }) {
     );
   }
 
-  if (status === "pending") {
+  if (status === "pending" || status === "processing" || status === "paid") {
     return (
       <span className="flex items-center gap-1.5 text-sm font-medium text-yellow-400">
         <Image src="/yellow-clock.svg" alt="" width={16} height={16} />
-        Pending
+        {statusLabels[status]}
       </span>
     );
   }
@@ -23,7 +23,7 @@ export function StatusBadge({ status }: { status: OrderStatus }) {
   return (
     <span className="flex items-center gap-1.5 text-sm font-medium text-red-500">
       <Image src="/red-refunded.svg" alt="" width={16} height={16} />
-      Refunded
+      {statusLabels[status]}
     </span>
   );
 }

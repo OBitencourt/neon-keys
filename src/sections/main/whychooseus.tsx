@@ -5,7 +5,7 @@ const features = [
     id: "delivery",
     icon: "/why-icon1.png",
     title: "INSTANT DELIVERY",
-    description: "Get your keys instantly delivered to your email",
+    description: "Find your keys in My Games after payment confirmation.",
   },
   {
     id: "secure",
@@ -16,8 +16,8 @@ const features = [
   {
     id: "support",
     icon: "/why-icon3.png",
-    title: "24/7 SUPPORT",
-    description: "Our support team is always here to help.",
+    title: "EMAIL SUPPORT",
+    description: "Contact our team by email.",
   },
   {
     id: "prices",
@@ -32,7 +32,7 @@ export default function WhyChooseUs() {
     <section className="bg-black rounded-3xl px-6 py-20">
       <div className="mb-16 flex items-center justify-center gap-6">
         <div className="bg-linear-to-r from-transparent to-neon-pink h-1 w-24 rounded-full md:w-40" />
-        <h2 className="font-inder text-neon-white text-3xl font-regular tracking-wide whitespace-nowrap md:text-5xl">
+        <h2 className="font-inder text-neon-white text-center text-2xl font-regular tracking-wide sm:text-3xl md:text-5xl">
           WHY CHOOSE NEON KEYS ?
         </h2>
         <div className="bg-linear-to-l from-transparent to-neon-orange h-1 w-24 rounded-full md:w-40" />

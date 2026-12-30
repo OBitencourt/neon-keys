@@ -1,60 +1,27 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useState } from "react";
-import type { GameGenre } from "../../types/product";
-import {
-  ShopFilterState,
-  defaultFilters,
-  PRICE_MIN,
-  PRICE_MAX,
-  categoryOptions,
-  genreOptions,
-  platformOptions,
-} from "../../utils/shopfilters";
+import { initialFilters, type ShopFilterState, type shopOptions } from "../../utils/shopfilters";
+import { formatPrice } from "@/src/utils/priceFunctions";
 
 interface ShopFiltersProps {
+  filters: ShopFilterState;
+  options: ReturnType<typeof shopOptions>;
   onChange: (filters: ShopFilterState) => void;
 }
 
-export default function ShopFilters({ onChange }: ShopFiltersProps) {
-  const [category, setCategory] = useState(defaultFilters.category);
-  const [genres, setGenres] = useState<GameGenre[]>(defaultFilters.genres);
-  const [platforms, setPlatforms] = useState<string[]>(
-    defaultFilters.platforms,
-  );
-  const [priceRange, setPriceRange] = useState<[number, number]>(
-    defaultFilters.priceRange,
-  );
+function toggle<T>(values: T[], value: T) {
+  return values.includes(value) ? values.filter((entry) => entry !== value) : [...values, value];
+}
 
-  useEffect(() => {
-    onChange({ category, genres, platforms, priceRange });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [category, genres, platforms, priceRange]);
-
-  function toggleGenre(genre: GameGenre) {
-    setGenres((prev) =>
-      prev.includes(genre) ? prev.filter((g) => g !== genre) : [...prev, genre],
-    );
-  }
-
-  function togglePlatform(platform: string) {
-    setPlatforms((prev) =>
-      prev.includes(platform)
-        ? prev.filter((p) => p !== platform)
-        : [...prev, platform],
-    );
-  }
-
-  function resetFilters() {
-    setCategory(defaultFilters.category);
-    setGenres(defaultFilters.genres);
-    setPlatforms(defaultFilters.platforms);
-    setPriceRange(defaultFilters.priceRange);
-  }
+export default function ShopFilters({ filters, options, onChange }: ShopFiltersProps) {
+  const { category, genres, platforms, priceRange } = filters;
+  const { categoryOptions, genreOptions, platformOptions, maximum } = options;
+  const setPriceRange = (range: [number, number]) => onChange({ ...filters, priceRange: range });
+  const resetFilters = () => onChange(initialFilters(maximum));
 
   return (
-    <aside className="bg-neon-gradient w-full max-w-xs rounded-2xl p-[1.5px] h-fit">
+    <aside className="bg-neon-gradient w-full max-w-xs md:w-56 lg:w-64 xl:w-80 rounded-2xl p-[1.5px] h-fit">
       <div className="rounded-2xl bg-black flex flex-col gap-8">
         <div>
           <div className="flex px-6 pt-6 items-center gap-2 mb-6">
@@ -76,7 +43,7 @@ export default function ShopFilters({ onChange }: ShopFiltersProps) {
                 <li key={opt.label}>
                   <button
                     type="button"
-                    onClick={() => setCategory(opt.label)}
+                    onClick={() => onChange({ ...filters, category: opt.label })}
                     className={`w-full flex items-center justify-between text-white px-6 py-4 font-regular text-md transition-colors ${
                       active
                         ? "bg-linear-to-r from-neon-pink/30 via-neon-pink/30 to-black text-neon-pink border-l-2 border-neon-pink "
@@ -114,7 +81,7 @@ export default function ShopFilters({ onChange }: ShopFiltersProps) {
                     <input
                       type="checkbox"
                       checked={genres.includes(opt.label)}
-                      onChange={() => toggleGenre(opt.label)}
+                      onChange={() => onChange({ ...filters, genres: toggle(genres, opt.label) })}
                       className="accent-neon-pink w-4 h-4"
                     />
                     {opt.label}
@@ -145,15 +112,15 @@ export default function ShopFilters({ onChange }: ShopFiltersProps) {
             <div
               className="absolute h-1 rounded-full bg-neon-gradient"
               style={{
-                left: `${(priceRange[0] / PRICE_MAX) * 100}%`,
-                right: `${100 - (priceRange[1] / PRICE_MAX) * 100}%`,
+                left: `${(priceRange[0] / maximum) * 100}%`,
+                right: `${100 - (priceRange[1] / maximum) * 100}%`,
               }}
             />
             <input
               type="range"
-              min={PRICE_MIN}
-              max={PRICE_MAX}
-              value={priceRange[0]}
+              min={0}
+              max={maximum}
+              aria-label="Minimum price" value={priceRange[0]}
               onChange={(e) =>
                 setPriceRange([
                   Math.min(Number(e.target.value), priceRange[1] - 1),
@@ -164,9 +131,9 @@ export default function ShopFilters({ onChange }: ShopFiltersProps) {
             />
             <input
               type="range"
-              min={PRICE_MIN}
-              max={PRICE_MAX}
-              value={priceRange[1]}
+              min={0}
+              max={maximum}
+              aria-label="Maximum price" value={priceRange[1]}
               onChange={(e) =>
                 setPriceRange([
                   priceRange[0],
@@ -177,8 +144,8 @@ export default function ShopFilters({ onChange }: ShopFiltersProps) {
             />
           </div>
           <div className="flex justify-between text-neon-white/80 text-xs mt-2">
-            <span>R${priceRange[0]}</span>
-            <span>R${priceRange[1]}</span>
+            <span>{formatPrice(priceRange[0])}</span>
+            <span>{formatPrice(priceRange[1])}</span>
           </div>
         </div>
 
@@ -202,7 +169,7 @@ export default function ShopFilters({ onChange }: ShopFiltersProps) {
                     <input
                       type="checkbox"
                       checked={platforms.includes(opt.label)}
-                      onChange={() => togglePlatform(opt.label)}
+                      onChange={() => onChange({ ...filters, platforms: toggle(platforms, opt.label) })}
                       className="accent-neon-pink w-4 h-4"
                     />
                     {opt.label}
