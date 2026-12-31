@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 import { MongoClient } from "mongodb";
-import { nonProductionTarget, productionDatabase } from "./databaseScope";
+import { matchesMongoTarget, nonProductionTarget, productionDatabase } from "./databaseScope";
 
 declare global {
   var neonMongo: { uri: string; client: MongoClient } | undefined;
@@ -11,10 +11,9 @@ function configuredClient() {
   // Sem destino independente, nem o Better Auth recebe um cliente no Preview/local.
   const target = production ? productionDatabase(process.env) : nonProductionTarget(process.env);
   if (!target) return null;
-  const { database, host } = target;
   const uri = process.env.MONGODB_URI!;
   const client = !production && global.neonMongo?.uri === uri ? global.neonMongo.client : new MongoClient(uri);
-  if (client.db().databaseName !== database || client.options.srvHost !== host) {
+  if (!matchesMongoTarget(client, target)) {
     throw new Error("Unexpected MongoDB destination");
   }
   if (!production) global.neonMongo = { uri, client };

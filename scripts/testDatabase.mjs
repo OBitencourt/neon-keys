@@ -1,5 +1,5 @@
 import { MongoClient } from "mongodb";
-import { nonProductionDatabase } from "../src/lib/databaseScope.ts";
+import { matchesMongoTarget, nonProductionDatabase } from "../src/lib/databaseScope.ts";
 
 // A autorização humana é necessária antes de utilizar a opção de escrita.
 export function getStagingUri(env = process.env) {
@@ -13,7 +13,7 @@ export function testTarget(env = process.env) {
   }
   const { database, host } = nonProductionDatabase(env);
   const client = new MongoClient(uri);
-  if (client.options.srvHost !== host || client.db().databaseName !== database) {
+  if (!matchesMongoTarget(client, { database, host })) {
     throw new Error("Unexpected non-production destination");
   }
   return { uri, database };

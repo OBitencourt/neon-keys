@@ -402,7 +402,7 @@ function route(path, env, modules, globals = {}) {
     ...globals, exports, Response, Uint8Array, Date, Error, URL, process: { env },
     require(id) {
       if (id === "@/src/lib/databaseScope" || id === "../databaseScope" || id === "./databaseScope") return scope;
-      if (id === "node:crypto" || id === "node:net" || id === "zod" || id === "mongoose") return require(id);
+      if (id === "node:crypto" || id === "node:net" || id === "zod" || id === "mongoose") return modules[id] ?? require(id);
       assert(Object.hasOwn(modules, id), "Unexpected route dependency");
       return modules[id];
     },
@@ -793,6 +793,20 @@ const promoted = {
   MONGODB_URI: "mongodb+srv://sample.mongodb.net/neonkeys-staging",
 };
 
+test("Docker aceita apenas o replica set direto de desenvolvimento e nunca a base comercial", () => {
+  const local = { MONGODB_URI: scope.localMongoUri, ENEBA_ENV: "sandbox" };
+  assert.equal(getStagingUri(local), scope.localMongoUri);
+  assert.equal(scope.nonProductionDatabase(local).database, "neonkeys-local");
+  assert.throws(() => scope.productionDatabase({ ...promoted, ...local }));
+  for (const change of [{ VERCEL: "1" }, { CI: "1" }, { VERCEL_ENV: "preview" },
+    { ENEBA_ENV: "production" }, { STRIPE_LIVE_ENABLED: "true" },
+    ...["neonkeys-staging", "other"].map(name => ({ MONGODB_URI: scope.localMongoUri.replace("neonkeys-local", name) })),
+    { MONGODB_URI: scope.localMongoUri.replace("127.0.0.1", "remote.invalid") },
+    { MONGODB_URI: scope.localMongoUri.replace("true", "false") }]) {
+    assert.throws(() => getStagingUri({ ...local, ...change }));
+  }
+});
+
 test("local e Preview não criam um cliente Atlas com a configuração antiga, mesmo com URI disponível", async () => {
   for (const VERCEL_ENV of [undefined, "preview", "development"]) {
     const env = { VERCEL_ENV, MONGODB_URI: promoted.MONGODB_URI };
@@ -859,9 +873,62 @@ test("operador local pode registar callbacks sem cliente Atlas, sem autorizar ou
   assert.equal(registered.length, 3);
   assert(registered.every(c => c.url === "https://example.invalid/api/eneba/declared-stock"));
   assert.throws(() => account.productionSeller({ ...env, MONGODB_URI: promoted.MONGODB_URI }));
-  for (const op of ["enable", "import", "zero", "link"]) {
+  await assert.rejects(service.configureAccount("enable"), /disabled/);
+  for (const op of ["import", "zero", "link", "rollback"]) {
     assert.throws(() => account.productionSeller({ ...env, ENEBA_PROD_OPERATION: op }));
   }
+});
+
+test("registo Sandbox só admite o túnel local e nunca substitui um destino diferente", async () => {
+  const env = { ENEBA_ENV: "sandbox", ENEBA_AUTH_ID: randomUUID(), ENEBA_AUTH_SECRET: randomUUID(),
+    ENEBA_CALLBACK_TOKEN: randomUUID(), ENEBA_CALLBACKS_ENABLED: "true", ENEBA_STOCK_SYNC_ENABLED: "false" };
+  const registered = [];
+  const service = route("../src/lib/eneba/declaration.ts", env, {
+    "server-only": {}, "./account": route("../src/lib/eneba/account.ts", env, {}), "./stock": {},
+    "./client": { enebaGraphQL: async () => ({ P_apiCallbacks: registered }) },
+    "./registerCallback": { registerEnebaCallback: async (type, url) => registered.push({ type, url }) },
+  });
+  const tunnel = "https://local-test.trycloudflare.com";
+  await assert.rejects(service.registerSandboxCallbacks("https://www.neon-keys.com"));
+  env.VERCEL = "1";
+  await assert.rejects(service.registerSandboxCallbacks(tunnel));
+  delete env.VERCEL;
+  assert.equal(registered.length, 0);
+  await service.registerSandboxCallbacks(tunnel);
+  await service.registerSandboxCallbacks(tunnel);
+  await assert.rejects(service.registerSandboxCallbacks("https://other.trycloudflare.com"), /conflict/);
+  assert.equal(registered.length, 3);
+  assert(registered.every(item => item.url === tunnel + "/api/eneba/declared-stock"));
+});
+
+test("ativação sem Atlas exige três callbacks e transmite a recusa da Eneba sem repetir", async () => {
+  const { env, account } = productionFixture();
+  delete env.MONGODB_URI;
+  delete env.VERCEL;
+  env.ENEBA_PROD_OPERATION = "enable";
+  assert.equal(account.productionSeller(env).database, "");
+  for (const change of [{ VERCEL: "1" }, { CI: "true" }, { VERCEL_ENV: "preview" },
+    { MONGODB_URI: promoted.MONGODB_URI }]) {
+    assert.throws(() => account.productionSeller({ ...env, ...change }));
+  }
+  const registered = [];
+  let mutations = 0;
+  const service = route("../src/lib/eneba/declaration.ts", env, {
+    "server-only": {}, "./account": account, "./stock": {}, "./registerCallback": {},
+    "./client": { enebaGraphQL: async query => {
+      if (query.startsWith("query")) return { P_apiCallbacks: registered };
+      assert.match(query, /^mutation EnableDeclaredStock/);
+      mutations++;
+      return { P_enableDeclaredStock: { success: false, failureReason: "NO_RESERVATION_FOUND" } };
+    } },
+  });
+  await assert.rejects(service.configureAccount("enable"), /Missing callback/);
+  assert.equal(mutations, 0);
+  for (const suffix of ["RESERVATION", "PROVISION", "CANCELLATION"]) {
+    registered.push({ type: "DECLARED_STOCK_" + suffix, url: account.productionCallbackUrl(env) });
+  }
+  await assert.rejects(service.configureAccount("enable"), /Activation refused NO_RESERVATION_FOUND/);
+  assert.equal(mutations, 1);
 });
 
 test("configuração Stripe recusa chaves ausentes ou live antes de instanciar o SDK", () => {
@@ -1808,6 +1875,7 @@ function sellerFixture() {
   const modules = {
     "server-only": {}, "./client": { enebaGraphQL }, "@/src/lib/eneba/client": { enebaGraphQL },
     "@/src/lib/mongodb": { connectDB() {} }, "@/src/models/product": { ProductModel: model },
+    "./declaration": {},
     "@/src/lib/inventory/availability": load("../src/lib/inventory/availability.ts"),
     "@/src/utils/regionNormalizer": load("../src/utils/regionNormalizer.ts"),
     "./account": sellerAccount,
@@ -2093,6 +2161,51 @@ test("Production exige configuração explícita, conta, cluster e base isolados
   assert.equal(account.canActivateImport({ ...detached, accountRef: "b".repeat(64) }), false);
 });
 
+test("consulta comercial cruza retenções da Eneba e reservas locais sem escrever", async () => {
+  const { env, account, seller } = productionFixture();
+  const local = { _id: new ObjectId(input.productId), status: "inactive",
+    eneba: { ...seller, auctionId: randomUUID(), productId: randomUUID(), commercialApproved: true, syncEnabled: false } };
+  let held = null, owners = 1, reads = 0;
+  const db = { databaseName: seller.database, collection(name) {
+    if (name === "products") return {
+      findOne: query => {
+        assert.equal(query._id.toString(), input.productId);
+        assert.equal(query["eneba.accountRef"], seller.accountRef);
+        return local;
+      },
+      countDocuments: () => owners,
+    };
+    return { findOne(filter, options) {
+      assert.equal(filter.productId, local._id);
+      assert.equal(filter.status, "reserved");
+      assert.deepEqual(options.projection, { _id: 1 });
+      return held === name ? { _id: 1 } : null;
+    } };
+  } };
+  const { syncNewProductToEneba } = route("../src/lib/eneba/syncNewProduct.ts", env, {
+    "server-only": {}, "./account": account, "@/src/lib/mongodb": { getDb: () => db },
+    "./declaration": load("../src/lib/eneba/declaration.ts"),
+    "./stock": { readListing: async link => {
+      reads++;
+      return { id: link.auctionId, enabled: false, status: "INACTIVE", onHand: 0,
+        onHold: 0, unitsSold: 0, declaredStock: null };
+    } },
+    "@/src/models/product": {}, "@/src/lib/inventory/availability": {}, "./reconcile": {},
+    "./searchCatalog": {}, "./createAuction": {}, "@/src/lib/eneba/client": {}, "@/src/utils/regionNormalizer": {},
+  });
+  const inspect = () => syncNewProductToEneba(input.productId, { checkOnly: true });
+  for (held of [null, "inventoryreservations", "productkeys"]) {
+    const { inspection } = await inspect();
+    assert.equal(inspection.localReservationsPending, held !== null);
+    assert.equal(inspection.auctionId, local.eneba.auctionId);
+    assert.equal(inspection.declaredStock, null);
+    assert.equal(inspection.syncEnabled, false);
+  }
+  owners = 2;
+  assert.equal((await inspect()).inspection, undefined);
+  assert.equal(reads, 3);
+});
+
 test("callback Production verifica o anúncio do vendedor, independentemente do preço local", async () => {
   const { env, account, seller } = productionFixture();
   const game = { _id: new ObjectId(input.productId), source: "manual", type: "Game", status: "active",
@@ -2151,6 +2264,66 @@ test("cron Eneba só executa a fila com autenticação e opção explícita", as
   assert.equal((await GET(request)).status, 200);
   assert.equal((await GET(request)).status, 503);
   assert.equal(calls, 2);
+});
+
+test("sonda de Production autentica de novo e só consulta a listagem e o anúncio do administrador", async () => {
+  const { env, account } = productionFixture();
+  Object.assign(env, promoted, { ENEBA_CLIENT_ID: randomUUID() });
+  const token = randomUUID();
+  const id = randomUUID();
+  let admin = false;
+  let deny = "";
+  let remoteId = id;
+  const calls = [];
+  const client = route("../src/lib/eneba/client.ts", env, {
+    "server-only": {}, "./account": account,
+    // Simular a identificação do cliente público sem carregar o .env.
+    "node:crypto": { createHash: () => ({ update: () => ({ digest: () =>
+      "0a46b003b11ef18ab3985aac7a2d66e9b7aab44b87bc836ed1cfbe9ac0342f3a" }) }) },
+  }, { AbortSignal, URLSearchParams, fetch: async (url, options) => {
+    assert.equal(options.redirect, "error");
+    if (url === "https://user.eneba.com/oauth/token") {
+      calls.push("oauth");
+      return Response.json({ access_token: token, expires_in: 300, token_type: "bearer" });
+    }
+    assert.equal(url, "https://api.eneba.com/");
+    assert.equal(options.headers.Authorization, "Bearer " + token);
+    const { query, variables } = JSON.parse(options.body);
+    assert.match(query, /^query /);
+    assert.doesNotMatch(query, /mutation|S_keys|P_/i);
+    calls.push(query);
+    if (deny) return new Response(deny + " " + token, { status: 403 });
+    if (query.includes("__typename")) return Response.json({ data: { __typename: "Query" } });
+    if (query.includes("stockId")) assert.equal(variables.id, id);
+    return Response.json({ data: { S_stock: { pageInfo: { hasNextPage: true },
+      edges: [{ node: { id: remoteId, status: "INACTIVE", enabled: false, declaredStock: null, private: token } }] } } });
+  } });
+  const { GET } = route("../app/api/admin/eneba/test/route.ts", env, {
+    "next/server": { NextResponse: Response }, "@/src/lib/eneba/client": client,
+    "@/src/lib/admin/acess": { getAdminAccess: () => ({ isAdmin: admin }) },
+  });
+  const run = (value = id) => GET(new Request("https://example.invalid/api/admin/eneba/test?auctionId=" + value));
+  assert.equal((await run()).status, 403);
+  admin = true;
+  assert.equal((await run("invalid")).status, 400);
+  env.VERCEL_ENV = "preview";
+  assert.equal((await run()).status, 404);
+  env.VERCEL_ENV = "production";
+  assert.equal(calls.length, 0);
+  const response = await run();
+  assert.equal(response.headers.get("cache-control"), "private, no-store");
+  assert.deepEqual(await response.json(), { success: true, completed: ["oauth", "graphql", "listings", "auction"],
+    listings: { sampled: 1, more: true }, auction: { id, status: "INACTIVE", enabled: false, declaredStock: null } });
+  assert.equal(calls.length, 4);
+  remoteId = randomUUID();
+  assert.equal((await (await run()).json()).outcome, "not-found-or-ambiguous");
+  for (deny of ["Forbidden", "IP address is not allowed"]) {
+    const result = await run();
+    assert.equal(result.status, 502);
+    assert.deepEqual(await result.json(), { success: false, completed: ["oauth"], step: "graphql", http: 403,
+      outcome: deny === "Forbidden" ? "inconclusive" : "ip-denied", evidence: deny === "Forbidden" ? null : deny });
+  }
+  assert.equal(calls.filter(v => v === "oauth").length, 4);
 });
 
 test("Preview permite apenas a consulta fixa de administrador e não expõe o token nem respostas externas", async () => {
@@ -2439,7 +2612,7 @@ function stockFixture() {
   } };
   const service = route("../src/lib/eneba/stockQueue.ts", env, {
     "server-only": {}, "./account": sellerAccount, "@/src/lib/mongodb": { getDb: () => db },
-    "./stock": { sellerStock: async () => {
+    "./stock": { verifyListing: load("../src/lib/eneba/stock.ts").verifyListing, sellerStock: async () => {
       state.reads++;
       if (state.stale) job.revision++;
       return { auctions: [structuredClone(remote)] };
@@ -2454,6 +2627,32 @@ function stockFixture() {
   });
   return { ...service, product, remote, state, env, job, db };
 }
+
+test("fila comercial declara só as duas chaves locais, mesmo com 50 unidades convencionais", async () => {
+  const f = stockFixture();
+  const { env, seller } = productionFixture();
+  Object.assign(f.env, env, { VERCEL: "1" });
+  f.db.databaseName = seller.database;
+  Object.assign(f.product.eneba, seller, { imported: true, commercialApproved: true, referenceCents: 1200,
+    identity: JSON.stringify(["sample", "steam", "GAME", ["global"]]) });
+  Object.assign(f.remote.product, { name: "Sample", isSellable: true, releasedAt: "2001-01-01",
+    type: { value: "GAME" }, drm: { slug: "steam" }, regions: [{ code: "global" }] });
+  Object.assign(f.remote, { price: { amount: 1200, currency: "EUR" }, countryPrices: [],
+    blocked: false, hidden: false, wholesale: false });
+  f.product.salePrice = 27.99;
+  assert.equal((await f.processStockQueue(1)).confirmed, 1);
+  assert.equal(f.state.writes.length, 1);
+  assert.equal(JSON.stringify(f.state.writes[0].input), JSON.stringify({
+    statuses: [{ auctionId: f.remote.id, declaredStock: 2 }],
+  }));
+  assert.equal(f.remote.onHand, 50);
+  assert.equal(f.remote.price.amount, 1200);
+  assert.equal(f.product.salePrice, 27.99);
+  f.job.nextAt = new Date(0);
+  f.remote.declaredStock = null;
+  assert.equal((await f.processStockQueue(1)).failed, 1);
+  assert.equal(f.state.writes.length, 1);
+});
 
 test("fila desativada por omissão e bloqueada em Production ou noutra conta", async () => {
   const f = stockFixture();

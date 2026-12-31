@@ -20,9 +20,10 @@ export function productionSeller(env = process.env) {
       !account || !env.ENEBA_AUTH_SECRET?.trim()) {
     throw new Error("Invalid Eneba production scope");
   }
-  // O operador de registo não recebe credenciais Atlas nem pode validar uma base.
-  const registerOnly = !env.VERCEL && !env.CI && !env.MONGODB_URI && env.ENEBA_PROD_OPERATION === "register";
-  const database = registerOnly ? "" : productionDatabase(env).database;
+  // Operações de conta não usam inventário nem recebem credenciais Atlas.
+  const accountOnly = !env.VERCEL && !env.CI && !env.MONGODB_URI &&
+    (env.ENEBA_PROD_OPERATION === "register" || env.ENEBA_PROD_OPERATION === "enable");
+  const database = accountOnly ? "" : productionDatabase(env).database;
   return { environment: "production" as const, accountRef: account, database };
 }
 

@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 
 import { getAdminAccess } from "@/src/lib/admin/acess";
-import { enebaGraphQL } from "@/src/lib/eneba/client";
+import { enebaGraphQL, inspectSellerAccess } from "@/src/lib/eneba/client";
+import { z } from "zod";
 
 export const runtime = "nodejs";
 
@@ -89,7 +90,7 @@ const DIAGNOSTIC_QUERY = `
   }
 `;
 
-export async function GET() {
+export async function GET(request: Request) {
   const { isAdmin } = await getAdminAccess();
 
   if (!isAdmin) {
@@ -97,6 +98,17 @@ export async function GET() {
       { error: "Forbidden" },
       { status: 403 },
     );
+  }
+
+  const params = new URL(request.url).searchParams;
+  if (params.has("auctionId")) {
+    const headers = { "Cache-Control": "private, no-store" };
+    if (process.env.VERCEL !== "1" || process.env.VERCEL_ENV !== "production" ||
+        process.env.ENEBA_ENV !== "production") return new Response(null, { status: 404, headers });
+    const id = z.uuid().safeParse(params.get("auctionId"));
+    if (!id.success || params.size !== 1) return new Response(null, { status: 400, headers });
+    const result = await inspectSellerAccess(id.data.toLowerCase());
+    return NextResponse.json(result, { status: result.success ? 200 : 502, headers });
   }
 
   try {

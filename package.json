@@ -7,6 +7,12 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "local:init": "node scripts/local-inventory.mjs init",
+    "local:dev": "node scripts/local-inventory.mjs check && next dev --hostname 127.0.0.1 --port 3100",
+    "local:seed": "node --conditions=react-server --env-file=.env.development.local scripts/local-inventory.mjs seed",
+    "local:race": "node --conditions=react-server --env-file=.env.development.local scripts/testStaging54.mjs --local",
+    "local:callbacks": "node --env-file=.env.development.local scripts/local-inventory.mjs callbacks",
+    "local:relay": "node --env-file=.env.development.local scripts/local-relay.mjs",
     "test": "node --test scripts/inventory.test.mjs scripts/eneba-production.test.mjs scripts/eneba-import.test.mjs scripts/admin.test.mjs"
   },
   "dependencies": {

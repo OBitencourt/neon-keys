@@ -2,7 +2,8 @@ import "server-only";
 import { Types } from "mongoose";
 import { matchesSandbox, productionSeller } from "./account";
 
-import { connectDB } from "@/src/lib/mongodb";
+import { connectDB, getDb } from "@/src/lib/mongodb";
+import { hasLocalReservations } from "./declaration";
 import { ProductModel } from "@/src/models/product";
 import { createHash } from "node:crypto";
 import { availableQuantities } from "@/src/lib/inventory/availability";
@@ -43,21 +44,36 @@ export async function syncNewProductToEneba(
   productId: string,
   options: SyncOptions = {},
 ) {
-  // Em produção a interface só verifica associações. A declaração exige o operador local.
+  // Consulta administrativa em Production. Nenhuma reserva, correção ou publicação.
   if (process.env.ENEBA_ENV === "production") {
     const seller = productionSeller();
-    const db = await connectDB();
+    const db = await getDb();
     if (db.databaseName !== seller.database) throw new Error("Unexpected inventory database");
-    const record = await db.collection("products").findOne({
+    const products = db.collection("products");
+    const record = await products.findOne({
       _id: new Types.ObjectId(productId), source: "manual", type: "Game",
       "eneba.imported": true, "eneba.environment": "production", "eneba.accountRef": seller.accountRef,
-    });
+    }, { projection: { eneba: 1, status: 1 } });
     if (!record) return { status: "needs_review", reason: "Associação comercial não encontrada." };
-    const remote = await readListing(record.eneba);
-    if (remote.declaredStock === null || !record.eneba.syncEnabled || record.eneba.status !== "published") {
-      return { status: "needs_review", reason: "Associação verificada. Declaração ou sincronização ainda pendente." };
+    const { auctionId, productId: catalogId } = record.eneba;
+    if (!auctionId || !catalogId || await products.countDocuments({
+      "eneba.environment": "production", "eneba.accountRef": seller.accountRef,
+      $or: [{ "eneba.auctionId": auctionId }, { "eneba.productId": catalogId }],
+    }, { limit: 2 }) !== 1) {
+      return { status: "needs_review", reason: "Associação comercial ausente ou ambígua." };
     }
-    return { status: "published" };
+    const remote = await readListing(record.eneba);
+    const inspection = options.checkOnly ? {
+      auctionId: remote.id, status: remote.status, enabled: remote.enabled,
+      onHand: remote.onHand, onHold: remote.onHold, declaredStock: remote.declaredStock,
+      unitsSold: remote.unitsSold, localStatus: record.status,
+      approved: record.eneba.commercialApproved === true, syncEnabled: record.eneba.syncEnabled === true,
+      localReservationsPending: await hasLocalReservations(db, record._id),
+    } : undefined;
+    if (remote.declaredStock === null || !record.eneba.syncEnabled || record.eneba.status !== "published") {
+      return { status: "needs_review", inspection, reason: "Associação verificada. Declaração ou sincronização ainda pendente." };
+    }
+    return { status: "published", inspection };
   }
   if (process.env.ENEBA_ENV !== "sandbox" || process.env.VERCEL_ENV === "production") {
     throw new Error("Sandbox only");
