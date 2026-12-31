@@ -6,16 +6,33 @@ import { z } from "zod";
 
 export const runtime = "nodejs";
 
+const headers = { "Cache-Control": "private, no-store" };
+
+function failure(status: number, step: string, error: string) {
+  return NextResponse.json({ success: false, step, error }, { status, headers });
+}
+
+async function checkAdmin() {
+  try {
+    const { isAdmin } = await getAdminAccess();
+    return isAdmin ? null : failure(403, "session", "É necessária uma sessão de administrador.");
+  } catch {
+    return failure(503, "session", "Não foi possível verificar a sessão de administrador.");
+  }
+}
+
 // Sonda manual. Não carrega credenciais OAuth comerciais nem aceita queries do pedido.
 export async function POST(request: Request) {
   const token = process.env.ENEBA_PREVIEW_PROBE_TOKEN?.trim();
   if (!token || process.env.VERCEL !== "1" || process.env.VERCEL_ENV !== "preview" ||
       process.env.VERCEL_GIT_COMMIT_REF !== "testes" || process.env.ENEBA_ENV !== "sandbox") {
-    return new Response(null, { status: 404 });
+    return failure(404, "environment", "A sonda de Preview está indisponível neste ambiente.");
   }
-  if (request.headers.get("origin") !== new URL(request.url).origin || !(await getAdminAccess()).isAdmin) {
-    return new Response(null, { status: 403 });
+  if (request.headers.get("origin") !== new URL(request.url).origin) {
+    return failure(403, "origin", "A origem do pedido não é permitida.");
   }
+  const deniedAccess = await checkAdmin();
+  if (deniedAccess) return deniedAccess;
   const result = (http: number | null, outcome: string) => NextResponse.json({ http, outcome }, {
     headers: { "Cache-Control": "private, no-store" },
   });
@@ -91,24 +108,27 @@ const DIAGNOSTIC_QUERY = `
 `;
 
 export async function GET(request: Request) {
-  const { isAdmin } = await getAdminAccess();
+  const deniedAccess = await checkAdmin();
+  if (deniedAccess) return deniedAccess;
 
-  if (!isAdmin) {
-    return NextResponse.json(
-      { error: "Forbidden" },
-      { status: 403 },
-    );
-  }
-
-  const params = new URL(request.url).searchParams;
-  if (params.has("auctionId")) {
-    const headers = { "Cache-Control": "private, no-store" };
+  // Só auctionId alimenta a consulta. Ignorar parâmetros de navegação e rastreio.
+  const ids = new URL(request.url).searchParams.getAll("auctionId");
+  if (ids.length) {
     if (process.env.VERCEL !== "1" || process.env.VERCEL_ENV !== "production" ||
-        process.env.ENEBA_ENV !== "production") return new Response(null, { status: 404, headers });
-    const id = z.uuid().safeParse(params.get("auctionId"));
-    if (!id.success || params.size !== 1) return new Response(null, { status: 400, headers });
+        process.env.ENEBA_ENV !== "production") {
+      return failure(404, "environment", "A consulta do anúncio exige Vercel e Eneba em Production.");
+    }
+    if (ids.length !== 1) return failure(400, "validation", "Indica auctionId apenas uma vez.");
+    const id = z.uuid().safeParse(ids[0].trim());
+    if (!id.success) return failure(400, "validation", "auctionId deve ser um UUID válido da Eneba.");
     const result = await inspectSellerAccess(id.data.toLowerCase());
-    return NextResponse.json(result, { status: result.success ? 200 : 502, headers });
+    if (!result.success) {
+      const error = result.outcome === "not-found-or-ambiguous"
+        ? "A consulta não identificou um único anúncio com esse ID."
+        : "O diagnóstico não foi concluído. Consulta step, http e outcome.";
+      return NextResponse.json({ ...result, error }, { status: 502, headers });
+    }
+    return NextResponse.json(result, { headers });
   }
 
   try {
@@ -138,14 +158,6 @@ export async function GET(request: Request) {
       },
     });
   } catch {
-    console.error("Eneba diagnostic failed");
-
-    return NextResponse.json(
-      {
-        success: false,
-        error: "Eneba diagnostic failed",
-      },
-      { status: 502 },
-    );
+    return failure(502, "catalog", "Não foi possível consultar o catálogo da Eneba.");
   }
 }

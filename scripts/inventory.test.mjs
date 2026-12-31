@@ -2266,6 +2266,50 @@ test("cron Eneba só executa a fila com autenticação e opção explícita", as
   assert.equal(calls, 2);
 });
 
+test("GET de Rustler ignora parâmetros adicionais e explica erros locais antes do OAuth", async () => {
+  const id = "70a72fe2-1ef6-11f1-be18-3eccd533dabb";
+  const url = "https://www.neon-keys.com/api/admin/eneba/test?auctionId=";
+  const env = { VERCEL: "1", VERCEL_ENV: "production", ENEBA_ENV: "production" };
+  const calls = [];
+  let session = "anonymous";
+  const { GET } = route("../app/api/admin/eneba/test/route.ts", env, {
+    "next/server": { NextResponse: Response },
+    "@/src/lib/admin/acess": { getAdminAccess: async () => {
+      if (session === "unavailable") throw new Error("private");
+      return { isAdmin: session === "admin" };
+    } },
+    "@/src/lib/eneba/client": { inspectSellerAccess: async value => {
+      calls.push(value);
+      return { success: true };
+    } },
+  });
+  const run = value => GET(new Request(url + value));
+  async function rejected(value, status, step) {
+    const response = await run(value);
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    const body = await response.json();
+    assert.equal(body.success, false);
+    assert.equal(body.step, step);
+    assert(body.error && !body.error.includes("private"));
+  }
+  await rejected(id, 403, "session");
+  session = "unavailable";
+  await rejected(id, 503, "session");
+  session = "admin";
+  env.VERCEL_ENV = "preview";
+  await rejected(id, 404, "environment");
+  env.VERCEL_ENV = "production";
+  for (const value of ["", "invalid", id + "&auctionId=" + id, id + "&auctionId=" + randomUUID()]) {
+    await rejected(value, 400, "validation");
+  }
+  assert.deepEqual(calls, []);
+  for (const value of [id, id + "&utm_source=chatgpt.com", id + "&_rsc=sample", id.toUpperCase() + "%20"]) {
+    assert.equal((await run(value)).status, 200);
+  }
+  assert.deepEqual(calls, [id, id, id, id]);
+});
+
 test("sonda de Production autentica de novo e só consulta a listagem e o anúncio do administrador", async () => {
   const { env, account } = productionFixture();
   Object.assign(env, promoted, { ENEBA_CLIENT_ID: randomUUID() });
@@ -2320,7 +2364,9 @@ test("sonda de Production autentica de novo e só consulta a listagem e o anúnc
   for (deny of ["Forbidden", "IP address is not allowed"]) {
     const result = await run();
     assert.equal(result.status, 502);
-    assert.deepEqual(await result.json(), { success: false, completed: ["oauth"], step: "graphql", http: 403,
+    const { error, ...report } = await result.json();
+    assert(error && !error.includes(token));
+    assert.deepEqual(report, { success: false, completed: ["oauth"], step: "graphql", http: 403,
       outcome: deny === "Forbidden" ? "inconclusive" : "ip-denied", evidence: deny === "Forbidden" ? null : deny });
   }
   assert.equal(calls.filter(v => v === "oauth").length, 4);
