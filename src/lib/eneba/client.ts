@@ -1,5 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
+import { isIP } from "node:net";
 import { z } from "zod";
 import { callbacksEnabled, productionSeller } from "./account";
 
@@ -74,7 +75,28 @@ class HttpFailure extends Error {
 }
 
 function ipDenial(text: string) {
-  return text.match(/\bip (?:address )?(?:is )?(?:not (?:allowed|whitelisted|in (?:the )?(?:allowlist|whitelist))|blocked|denied)\b/i)?.[0] ?? null;
+  return text.match(/\bip(?: address)? (?:is )?(?:not (?:allowed|whitelisted|allowlisted|(?:in|on) (?:the |your )?(?:ip )?(?:allow|white) ?list)|blocked|denied)\b/i)?.[0] ?? null;
+}
+
+// Apenas a sonda de administrador. Nunca devolver HTML, mensagens livres ou cabeçalhos arbitrários.
+function denialDetails(response: Response, body: string) {
+  const type = response.headers.get("content-type") ?? "";
+  const text = body.replace(/<[^>]{1,512}>/g, " ").replace(/\s+/g, " ");
+  const ip = text.match(/\b(?:your|client|source) ip(?: address)?[: ]+(?:click to reveal )?([a-f\d:.]{3,45})/i)?.[1];
+  const reportedIp = ip && isIP(ip) ? ip : null;
+  const ray = response.headers.get("cf-ray") ?? "";
+  const requestId = response.headers.get("x-request-id") ?? response.headers.get("x-correlation-id") ?? "";
+  const evidence = ipDenial(reportedIp ? text.replace(" " + reportedIp + " ", " ") : text);
+  const message = text.match(/\b(?:access denied|forbidden|insufficient scope|missing permission|invalid token|token (?:has )?expired|bad credentials)\b/i)?.[0] ?? null;
+  return {
+    at: new Date().toISOString(),
+    format: type.includes("html") ? "html" : type.includes("json") ? "json" : "other",
+    cfRay: /^[a-f\d]{16,32}(?:-[a-z]{3})?$/i.test(ray) ? ray : null,
+    requestId: /^(?:[a-f\d]{16,32}|[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i.test(requestId) ? requestId : null,
+    reportedIp,
+    mentionsIpList: /\b(?:allow|white) ?list(?:ed|ing)?\b/i.test(text),
+    message: evidence ?? message,
+  };
 }
 
 async function checkHttp(response: Response, operation: string) {
@@ -201,14 +223,21 @@ async function readResponse<T>(response: Response) {
 export async function inspectSellerAccess(auctionId: string) {
   const completed: string[] = [];
   let step = "configuration";
+  let upstream: ReturnType<typeof denialDetails> | undefined;
   try {
     if (process.env.VERCEL !== "1" || process.env.ENEBA_ENV !== "production") throw new Error();
     const { apiUrl } = getConfig();
     step = "oauth";
     const token = await requestToken(false);
     completed.push(step);
-    const read = async (query: string, variables = {}) =>
-      readResponse<unknown>(await sendQuery(apiUrl, token, query, variables));
+    const read = async (query: string, variables = {}) => {
+      const response = await sendQuery(apiUrl, token, query, variables);
+      if (response.status === 403) {
+        upstream = denialDetails(response, await response.text().catch(() => ""));
+        throw new HttpFailure("GraphQL request", response.status, ipDenial(upstream.message ?? ""));
+      }
+      return readResponse<unknown>(response);
+    };
     step = "graphql";
     z.object({ __typename: z.string().min(1) }).parse(await read("query { __typename }"));
     completed.push(step);
@@ -238,7 +267,7 @@ export async function inspectSellerAccess(auctionId: string) {
       auction: item.node };
   } catch (error) {
     const failure = error instanceof HttpFailure ? error : null;
-    return { success: false, completed, step, http: failure?.http ?? null,
+    return { success: false, completed, step, http: failure?.http ?? null, upstream,
       outcome: failure?.evidence ? "ip-denied" : "inconclusive", evidence: failure?.evidence ?? null };
   }
 }

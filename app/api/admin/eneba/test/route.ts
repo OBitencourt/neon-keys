@@ -107,12 +107,27 @@ const DIAGNOSTIC_QUERY = `
   }
 `;
 
+// Uma ligação separada pode sair por um IP diferente do observado pela Eneba.
+async function sampleEgressIp() {
+  try {
+    const response = await fetch("https://api64.ipify.org?format=json", {
+      cache: "no-store", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(3000),
+    });
+    if (!response.ok) return null;
+    const ip = z.union([z.ipv4(), z.ipv6()]).safeParse((await response.json()).ip);
+    return ip.success ? ip.data : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function GET(request: Request) {
   const deniedAccess = await checkAdmin();
   if (deniedAccess) return deniedAccess;
 
   // Só auctionId alimenta a consulta. Ignorar parâmetros de navegação e rastreio.
-  const ids = new URL(request.url).searchParams.getAll("auctionId");
+  const params = new URL(request.url).searchParams;
+  const ids = params.getAll("auctionId");
   if (ids.length) {
     if (process.env.VERCEL !== "1" || process.env.VERCEL_ENV !== "production" ||
         process.env.ENEBA_ENV !== "production") {
@@ -126,7 +141,9 @@ export async function GET(request: Request) {
       const error = result.outcome === "not-found-or-ambiguous"
         ? "A consulta não identificou um único anúncio com esse ID."
         : "O diagnóstico não foi concluído. Consulta step, http e outcome.";
-      return NextResponse.json({ ...result, error }, { status: 502, headers });
+      const sample = result.upstream && params.get("egress") === "1"
+        ? { sampledEgressIp: await sampleEgressIp() } : {};
+      return NextResponse.json({ ...result, ...sample, error }, { status: 502, headers });
     }
     return NextResponse.json(result, { headers });
   }
