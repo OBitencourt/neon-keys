@@ -1,4 +1,5 @@
 import "server-only";
+import type { Db, ObjectId } from "mongodb";
 import { z } from "zod";
 import { callbacksEnabled, productionCallbackUrl, productionSeller } from "./account";
 import { enebaGraphQL } from "./client";
@@ -7,9 +8,8 @@ import { registerEnebaCallback } from "./registerCallback";
 
 const types = ["DECLARED_STOCK_RESERVATION", "DECLARED_STOCK_PROVISION", "DECLARED_STOCK_CANCELLATION"] as const;
 
-async function callbacks(register = false) {
+async function callbacks(url = productionCallbackUrl(), register = false) {
   if (!callbacksEnabled()) throw new Error("Missing callback configuration");
-  const url = productionCallbackUrl();
   const { P_apiCallbacks: existing } = await enebaGraphQL<{
     P_apiCallbacks: { type: string; url: string }[];
   }>("query Callbacks { P_apiCallbacks { type url } }");
@@ -23,14 +23,28 @@ async function callbacks(register = false) {
     for (const type of types) {
       if (!existing.some(c => c.type === type)) await registerEnebaCallback(type, url);
     }
-    await callbacks();
+    await callbacks(url);
   }
+}
+
+// O endereço temporário é fornecido pelo operador e nunca substitui a origem comercial.
+export async function registerSandboxCallbacks(origin: string) {
+  if (process.env.VERCEL || process.env.VERCEL_ENV || process.env.CI ||
+      process.env.ENEBA_ENV !== "sandbox" || !process.env.ENEBA_AUTH_ID ||
+      process.env.ENEBA_AUTH_ID === "local-only" || !process.env.ENEBA_AUTH_SECRET ||
+      process.env.ENEBA_STOCK_SYNC_ENABLED !== "false" ||
+      !/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(origin)) {
+    throw new Error("Sandbox registration disabled");
+  }
+  await callbacks(origin + "/api/eneba/declared-stock", true);
+  return { verifiedCallbacks: types.length };
 }
 
 export async function configureAccount(operation: "register" | "enable") {
   productionSeller();
-  if (process.env.VERCEL || process.env.ENEBA_PROD_OPERATION !== operation) throw new Error("Account operation disabled");
-  await callbacks(operation === "register");
+  if (process.env.VERCEL || process.env.CI || process.env.MONGODB_URI ||
+      process.env.ENEBA_PROD_OPERATION !== operation) throw new Error("Account operation disabled");
+  await callbacks(productionCallbackUrl(), operation === "register");
   if (operation === "register") return { verifiedCallbacks: types.length };
   const { P_enableDeclaredStock: result } = await enebaGraphQL<{
     P_enableDeclaredStock: { success: boolean; failureReason: string | null };
@@ -43,6 +57,14 @@ export async function configureAccount(operation: "register" | "enable") {
 }
 
 type Operation = "inspect" | "zero" | "rollback" | "reconcile" | "link";
+
+// Também verificar chaves retidas sem uma reserva coerente. Nunca ler o valor das chaves.
+export async function hasLocalReservations(db: Db, productId: ObjectId) {
+  const filter = { productId, status: "reserved" };
+  const options = { projection: { _id: 1 } };
+  return Boolean(await db.collection("inventoryreservations").findOne(filter, options) ||
+    await db.collection("productkeys").findOne(filter, options));
+}
 
 // As operações iniciais são locais e manuais. A fila nunca converte um anúncio convencional.
 export async function manageDeclaration(operation: Operation, auctionId: string) {
@@ -67,12 +89,7 @@ export async function manageDeclaration(operation: Operation, auctionId: string)
   if (await products.countDocuments({ "eneba.productId": link.productId, "eneba.environment": seller.environment,
     "eneba.accountRef": seller.accountRef }) !== 1) throw new Error("Ambiguous seller product");
   const remote = await readListing(link, true);
-  const local = { productId: product._id };
-  const reserved = async () => Boolean(await db.collection("inventoryreservations").findOne({
-    ...local, status: "reserved",
-  }, { projection: { _id: 1 } }) || await db.collection("productkeys").findOne({
-    ...local, status: "reserved",
-  }, { projection: { _id: 1 } }));
+  const reserved = () => hasLocalReservations(db, product._id);
   if (await reserved()) throw new Error("Pending local reservations");
   if (operation === "inspect") return { name: remote.product.name, declaredStock: remote.declaredStock,
     onHold: remote.onHold, onHand: remote.onHand, localReservations: 0, approved: !!product.eneba.commercialApproved };

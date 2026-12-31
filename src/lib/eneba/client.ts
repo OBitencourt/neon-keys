@@ -1,5 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import { callbacksEnabled, productionSeller } from "./account";
 
 const SANDBOX_CLIENT_ID =
@@ -65,7 +66,25 @@ function getConfig() {
   };
 }
 
-async function requestToken(): Promise<string> {
+// Nunca propagar o corpo remoto. Um 403 por si só não identifica uma restrição de IP.
+class HttpFailure extends Error {
+  constructor(operation: string, readonly http: number, readonly evidence: string | null) {
+    super(`Eneba ${operation} failed (HTTP ${http})`);
+  }
+}
+
+function ipDenial(text: string) {
+  return text.match(/\bip (?:address )?(?:is )?(?:not (?:allowed|whitelisted|in (?:the )?(?:allowlist|whitelist))|blocked|denied)\b/i)?.[0] ?? null;
+}
+
+async function checkHttp(response: Response, operation: string) {
+  if (!response.ok) {
+    const text = await response.text().catch(() => "");
+    throw new HttpFailure(operation, response.status, ipDenial(text));
+  }
+}
+
+async function requestToken(cache = true): Promise<string> {
   const { authUrl, authId, authSecret, clientId } = getConfig();
 
   const body = new URLSearchParams({
@@ -86,11 +105,7 @@ async function requestToken(): Promise<string> {
     signal: AbortSignal.timeout(15000),
   });
 
-  if (!response.ok) {
-    throw new Error(
-      `Eneba authentication failed (HTTP ${response.status})`,
-    );
-  }
+  await checkHttp(response, "authentication");
 
   const data = (await response.json()) as TokenResponse;
 
@@ -99,7 +114,7 @@ async function requestToken(): Promise<string> {
     throw new Error("Invalid Eneba token response");
   }
 
-  cachedToken = {
+  if (cache) cachedToken = {
     value: data.access_token,
     expiresAt:
       Date.now() +
@@ -137,7 +152,16 @@ async function executeGraphQL<T>(
   }
   const token = await getAccessToken();
 
-  const response = await fetch(apiUrl, {
+  const response = await sendQuery(apiUrl, token, query, variables);
+  if (response.status === 401) {
+    cachedToken = null;
+    if (retryAuth) return executeGraphQL<T>(query, variables, false);
+  }
+  return readResponse<T>(response);
+}
+
+function sendQuery(apiUrl: string, token: string, query: string, variables: Record<string, unknown>) {
+  return fetch(apiUrl, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -151,22 +175,16 @@ async function executeGraphQL<T>(
     redirect: "error",
     signal: AbortSignal.timeout(20000),
   });
+}
 
-  if (response.status === 401) {
-    cachedToken = null;
-    if (retryAuth) return executeGraphQL<T>(query, variables, false);
-  }
-
-  if (!response.ok) {
-    throw new Error(
-      `Eneba GraphQL request failed (HTTP ${response.status})`,
-    );
-  }
-
+async function readResponse<T>(response: Response) {
+  await checkHttp(response, "GraphQL request");
   const result =
     (await response.json()) as GraphQLResponse<T>;
 
   if (result.errors?.length) {
+    const evidence = ipDenial(result.errors[0]?.message ?? "");
+    if (evidence) throw new HttpFailure("GraphQL request", response.status, evidence);
     const code = result.errors[0]?.extensions?.code;
     throw new Error("Eneba GraphQL returned errors" +
       (code && /^[A-Z_]{2,60}$/.test(code) ? " " + code : ""));
@@ -177,6 +195,52 @@ async function executeGraphQL<T>(
   }
 
   return result.data;
+}
+
+// Uma sessão nova para a sonda, sem substituir o token partilhado nem aceitar GraphQL do pedido.
+export async function inspectSellerAccess(auctionId: string) {
+  const completed: string[] = [];
+  let step = "configuration";
+  try {
+    if (process.env.VERCEL !== "1" || process.env.ENEBA_ENV !== "production") throw new Error();
+    const { apiUrl } = getConfig();
+    step = "oauth";
+    const token = await requestToken(false);
+    completed.push(step);
+    const read = async (query: string, variables = {}) =>
+      readResponse<unknown>(await sendQuery(apiUrl, token, query, variables));
+    step = "graphql";
+    z.object({ __typename: z.string().min(1) }).parse(await read("query { __typename }"));
+    completed.push(step);
+    step = "listings";
+    const { S_stock: page } = z.object({ S_stock: z.object({
+      edges: z.array(z.object({ node: z.object({ id: z.uuid() }) })).min(1).max(25),
+      pageInfo: z.object({ hasNextPage: z.boolean() }),
+    }) }).parse(await read(
+      "query Listings { S_stock(first: 25) { edges { node { id } } pageInfo { hasNextPage } } }"));
+    completed.push(step);
+    step = "auction";
+    const node = z.object({
+      id: z.uuid(), enabled: z.boolean(), declaredStock: z.number().int().nonnegative().nullable(),
+      status: z.enum(["ACTIVE", "INACTIVE", "CONFIRMATION_PENDING", "BLOCKED", "REJECTED", "DISABLED"]),
+    });
+    const { S_stock } = z.object({ S_stock: z.object({
+      edges: z.array(z.object({ node })),
+    }) }).parse(await read(`query Auction($id: S_Uuid!) {
+      S_stock(stockId: $id, first: 2) { edges { node { id status enabled declaredStock } } }
+    }`, { id: auctionId }));
+    const [item] = S_stock.edges;
+    if (S_stock.edges.length !== 1 || item.node.id !== auctionId) {
+      return { success: false, completed, step, outcome: "not-found-or-ambiguous" };
+    }
+    completed.push(step);
+    return { success: true, completed, listings: { sampled: page.edges.length, more: page.pageInfo.hasNextPage },
+      auction: item.node };
+  } catch (error) {
+    const failure = error instanceof HttpFailure ? error : null;
+    return { success: false, completed, step, http: failure?.http ?? null,
+      outcome: failure?.evidence ? "ip-denied" : "inconclusive", evidence: failure?.evidence ?? null };
+  }
 }
 
 export async function enebaGraphQL<T>(

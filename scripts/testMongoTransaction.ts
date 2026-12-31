@@ -12,13 +12,13 @@ async function main() {
         );
       }, { readConcern: { level: "snapshot" } }),
     );
-    console.log("Staging snapshot read succeeded.");
+    console.log("Isolated MongoDB snapshot read succeeded.");
   } finally {
     await client.close();
   }
 }
 
 main().catch(() => {
-  console.error("Staging snapshot read failed.");
+  console.error("Isolated MongoDB snapshot read failed.");
   process.exitCode = 1;
 });

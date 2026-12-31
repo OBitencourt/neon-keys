@@ -4,6 +4,7 @@ import { mkdirSync, appendFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 import { testTarget } from "./testDatabase.mjs";
+import { localMongoUri } from "../src/lib/databaseScope.ts";
 import { load, pilotCatalog, persistPilot, verifyPilot } from "./stagingCatalog.ts";
 
 mongoose.set("autoIndex", false);
@@ -207,7 +208,9 @@ async function cleanup(db, transaction, keyIds) {
 
 async function main() {
   const mode = process.argv[2];
-  assert(process.argv.length === 3 && ["--preview", "--approved-staging-write"].includes(mode));
+  assert(process.argv.length === 3 && ["--preview", "--approved-staging-write", "--local"].includes(mode));
+  const local = mode === "--local";
+  assert.equal(process.env.MONGODB_URI === localMongoUri, local);
   assert(!process.env.VERCEL && !process.env.VERCEL_ENV && !process.env.CI);
   assert(process.env.ENEBA_ENV === "sandbox" && process.env.ENEBA_STOCK_SYNC_ENABLED !== "true" &&
     process.env.ENEBA_ALLOW_SANDBOX_CREATION !== "true");
@@ -234,7 +237,8 @@ async function main() {
     assert.equal(await keys.countDocuments({ productId }), 0);
     assert.equal(await db.collection("products").countDocuments({ _id: { $in: [productId, ...drafts] } }), 0);
     step = "catálogo e imagens";
-    const pilot = await pilotCatalog(db);
+    // O ensaio Docker nunca consulta o catálogo externo nem importa rascunhos.
+    const pilot = local ? null : await pilotCatalog(db);
     if (mode === "--preview") return;
     mkdirSync(new URL(".", journal), { recursive: true });
     record({ run, drafts, productId, references });
@@ -242,7 +246,7 @@ async function main() {
     step = "inserção transacional";
     const keyIds = await services.inventoryTransaction(async session => {
       assert.equal(await keys.countDocuments({ fingerprint: { $in: fingerprints } }, { session }), 0);
-      await persistPilot(db, pilot, drafts, session);
+      if (pilot) await persistPilot(db, pilot, drafts, session);
       await ProductModel.create([{
         ...product, name: "[TEST] " + run, platform: "Synthetic", source: "manual",
         salePrice: 1, region: "GLOBAL", status: "active",
@@ -256,14 +260,17 @@ async function main() {
       return rows.map(k => k._id);
     });
     try {
-      record({ draftsCommitted: true, keyIds });
-      step = "persistência e repetição";
-      await verifyPilot(db, pilot, drafts);
-      console.log("Três rascunhos inativos sem stock. Repetição sem alterações.");
+      record({ draftsCommitted: !local, keyIds });
+      if (pilot) {
+        step = "persistência e repetição";
+        await verifyPilot(db, pilot, drafts);
+        console.log("Três rascunhos inativos sem stock. Repetição sem alterações.");
+      }
       await exercise(db, services, examples);
     } finally {
       await cleanup(db, services.inventoryTransaction, keyIds);
     }
+    if (local) return;
     step = "verificação final";
     await verifyPilot(db, pilot, drafts);
     record({ verified: true });

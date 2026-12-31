@@ -1,10 +1,11 @@
-// Execução local manual e apenas após autorização de escrita na Sandbox e na staging.
+// Execução manual apenas após autorização de escrita na Sandbox e na base isolada.
 import { createRequire } from "node:module";
 import { createJiti } from "jiti";
 import { getStagingUri } from "./testDatabase.mjs";
 
 async function main() {
   if (process.argv[2] !== "--sandbox" || process.env.VERCEL || process.env.CI ||
+      process.env.ENEBA_ENV !== "sandbox" || process.env.ENEBA_AUTH_ID === "local-only" ||
       process.env.ENEBA_STOCK_SYNC_ENABLED !== "true") throw new Error("Disabled");
   getStagingUri();
   const load = createJiti(import.meta.url, { tsconfigPaths: true, tryNative: false,
