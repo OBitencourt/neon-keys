@@ -2319,6 +2319,8 @@ test("sonda de Production autentica de novo e só consulta a listagem e o anúnc
   let deny = "";
   let remoteId = id;
   const calls = [];
+  const requestId = randomUUID();
+  const samples = [];
   const client = route("../src/lib/eneba/client.ts", env, {
     "server-only": {}, "./account": account,
     // Simular a identificação do cliente público sem carregar o .env.
@@ -2336,7 +2338,10 @@ test("sonda de Production autentica de novo e só consulta a listagem e o anúnc
     assert.match(query, /^query /);
     assert.doesNotMatch(query, /mutation|S_keys|P_/i);
     calls.push(query);
-    if (deny) return new Response(deny + " " + token, { status: 403 });
+    if (deny) return new Response(deny + " " + token, { status: 403, headers: {
+      "content-type": "text/html", "cf-ray": "aabbccdd00112233-LIS", "x-request-id": requestId,
+      "set-cookie": "private=" + token,
+    } });
     if (query.includes("__typename")) return Response.json({ data: { __typename: "Query" } });
     if (query.includes("stockId")) assert.equal(variables.id, id);
     return Response.json({ data: { S_stock: { pageInfo: { hasNextPage: true },
@@ -2345,7 +2350,11 @@ test("sonda de Production autentica de novo e só consulta a listagem e o anúnc
   const { GET } = route("../app/api/admin/eneba/test/route.ts", env, {
     "next/server": { NextResponse: Response }, "@/src/lib/eneba/client": client,
     "@/src/lib/admin/acess": { getAdminAccess: () => ({ isAdmin: admin }) },
-  });
+  }, { AbortSignal, fetch: async (url, options) => {
+    samples.push({ url, options });
+    if (samples.length > 1) throw new Error("unavailable");
+    return Response.json({ ip: "192.0.2.1" });
+  } });
   const run = (value = id) => GET(new Request("https://example.invalid/api/admin/eneba/test?auctionId=" + value));
   assert.equal((await run()).status, 403);
   admin = true;
@@ -2364,12 +2373,37 @@ test("sonda de Production autentica de novo e só consulta a listagem e o anúnc
   for (deny of ["Forbidden", "IP address is not allowed"]) {
     const result = await run();
     assert.equal(result.status, 502);
-    const { error, ...report } = await result.json();
+    const { error, upstream, ...report } = await result.json();
     assert(error && !error.includes(token));
+    assert(!JSON.stringify(upstream).includes(token));
+    assert.equal(upstream.message, deny);
+    assert.equal(upstream.requestId, requestId);
+    assert.equal(upstream.cfRay, "aabbccdd00112233-LIS");
+    assert.equal(upstream.format, "html");
+    assert.equal(upstream.reportedIp, null);
+    assert(Number.isFinite(Date.parse(upstream.at)));
     assert.deepEqual(report, { success: false, completed: ["oauth"], step: "graphql", http: 403,
       outcome: deny === "Forbidden" ? "inconclusive" : "ip-denied", evidence: deny === "Forbidden" ? null : deny });
   }
   assert.equal(calls.filter(v => v === "oauth").length, 4);
+  assert.equal(samples.length, 0);
+  deny = "<h1>Forbidden</h1> Your IP address <strong>192.0.2.2</strong> is not on the allowlist";
+  const report = await (await run(id + "&egress=1")).json();
+  assert.equal(report.outcome, "ip-denied");
+  assert.equal(report.upstream.reportedIp, "192.0.2.2");
+  assert.equal(report.upstream.mentionsIpList, true);
+  assert.equal(report.sampledEgressIp, "192.0.2.1");
+  assert.equal(samples[0].url, "https://api64.ipify.org?format=json");
+  assert.equal(samples[0].options.credentials, "omit");
+  assert.equal(samples[0].options.redirect, "error");
+  assert.equal(samples[0].options.headers, undefined);
+  assert.equal(samples[0].options.body, undefined);
+  deny = "Forbidden. Review your IP allowlist settings.";
+  const other = await (await run(id + "&egress=1")).json();
+  assert.equal(other.outcome, "inconclusive");
+  assert.equal(other.upstream.mentionsIpList, true);
+  assert.equal(other.sampledEgressIp, null);
+  assert.equal(other.http, 403);
 });
 
 test("Preview permite apenas a consulta fixa de administrador e não expõe o token nem respostas externas", async () => {
